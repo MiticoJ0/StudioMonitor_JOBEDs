@@ -890,6 +890,67 @@ def materiale_celle(geo, P):
     return materiale
 
 
+def foro_rinforzo(rf, dim, t):
+    """Foro centrale del rinforzo: centro (2), semi-lati (2) e raggio degli angoli,
+    negli assi del piano del rinforzo. 'foro' è in % della sezione interna."""
+    ia, ib = [q for q in range(3) if q != rf["k"]]
+    centro = np.array([dim[ia] / 2, dim[ib] / 2])
+    semi = (np.array([dim[ia], dim[ib]]) - 2 * t) / 2 * rf["foro"] / 100
+    raggio = 0.15 * semi.min()
+    return ia, ib, centro, semi, raggio
+
+
+def sdf_rettangolo(Q, semi, raggio):
+    """Distanza con segno da un rettangolo centrato nell'origine con angoli raccordati."""
+    q = np.abs(Q) - (semi - raggio)
+    return np.linalg.norm(np.maximum(q, 0), axis=-1) + np.minimum(q.max(axis=-1), 0) - raggio
+
+
+def mesh_rinforzo(rf, dim, t, n_raggi=120):
+    """Lastra del rinforzo con il foro centrale: facce sopra/sotto come corona tra
+    il bordo esterno (sezione interna della cassa) e il foro, più la parete del foro.
+    Costruita con raggi dal centro: entrambi i contorni sono convessi."""
+    k = rf["k"]
+    ia, ib, centro, semi_f, raggio_f = foro_rinforzo(rf, dim, t)
+    semi_e = (np.array([dim[ia], dim[ib]]) - 2 * t) / 2
+    th = np.linspace(0, 2 * np.pi, n_raggi + 1)
+    d = np.stack([np.cos(th), np.sin(th)], axis=1)
+    with np.errstate(divide="ignore"):
+        s_est = np.min(np.where(np.abs(d) > 1e-12, semi_e / np.abs(d), np.inf), axis=1)
+    if rf["foro"] > 0:                                   # bordo del foro: bisezione lungo ogni raggio
+        lo, hi = np.zeros(len(d)), s_est.copy()
+        for _ in range(30):
+            m = (lo + hi) / 2
+            dentro = sdf_rettangolo(d * m[:, None], semi_f, raggio_f) < 0
+            lo, hi = np.where(dentro, m, lo), np.where(dentro, hi, m)
+        s_for = lo
+    else:
+        s_for = np.zeros(len(d))
+    est, foro = centro + d * s_est[:, None], centro + d * s_for[:, None]
+
+    def punto3d(P2, quota):
+        P = np.zeros((len(P2), 3))
+        P[:, ia], P[:, ib], P[:, k] = P2[:, 0], P2[:, 1], quota
+        return P
+
+    quad, normali = [], []
+    z0, z1 = rf["c"] - rf["sp"] / 2, rf["c"] + rf["sp"] / 2
+    for quota, verso in ((z0, -1.0), (z1, 1.0)):         # facce della lastra
+        E, F = punto3d(est, quota), punto3d(foro, quota)
+        q = np.stack([F[:-1], E[:-1], E[1:], F[1:]], axis=1)
+        nn = np.zeros((len(q), 3)); nn[:, k] = verso
+        quad.append(q); normali.append(nn)
+    for contorno, verso in ((foro, -1.0), (est, 1.0)):   # parete del foro e bordo esterno
+        A, B = punto3d(contorno, z0), punto3d(contorno, z1)
+        q = np.stack([A[:-1], A[1:], B[1:], B[:-1]], axis=1)
+        rad = (contorno[:-1] + contorno[1:]) / 2 - centro
+        nn = np.zeros((len(q), 3))
+        nn[:, ia], nn[:, ib] = rad[:, 0], rad[:, 1]
+        nn *= verso / np.maximum(np.linalg.norm(nn, axis=1, keepdims=True), 1e-9)
+        quad.append(q); normali.append(nn)
+    return np.concatenate(quad), np.concatenate(normali)
+
+
 def classifica_punti(geo, P):
     """Per ogni punto P (..., 3) dice cosa c'è nel pezzo stampato:
     ARIA (fuori dalle pareti, fori), PIENO (perimetri/guscio, pareti delle camere),
@@ -940,13 +1001,19 @@ def classifica_punti(geo, P):
     for rf in geo.get("rinforzi", []):
         k, c, sp, gr = rf["k"], rf["c"], rf["sp"], rf["guscio"]
         n = P[..., k] - (c - sp / 2)                   # coordinata nello spessore del rinforzo
-        dentro = cavita & (n >= 0) & (n <= sp) & (classi == ARIA)
+        ia_f, ib_f, centro_f, semi_f, raggio_f = foro_rinforzo(rf, dim, t)
+        if rf["foro"] > 0:
+            d_foro = sdf_rettangolo(np.stack([P[..., ia_f] - centro_f[0], P[..., ib_f] - centro_f[1]], -1),
+                                    semi_f, raggio_f)
+        else:
+            d_foro = np.full(n.shape, np.inf)
+        dentro = cavita & (n >= 0) & (n <= sp) & (classi == ARIA) & (d_foro > 0)
         if not dentro.any():
             continue
         if not geo["stampabile"]:
             classi[dentro] = PIENO
             continue
-        guscio = dentro & ((n < gr) | (n > sp - gr))
+        guscio = dentro & ((n < gr) | (n > sp - gr) | (d_foro < gr))   # perimetri anche attorno al foro
         nucleo = dentro & ~guscio
         ia, ib = [q for q in range(3) if q != k]
         locali = np.stack([P[..., ia][nucleo], P[..., ib][nucleo], n[nucleo]], axis=-1)
@@ -1094,9 +1161,7 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
         corpo = ("rinforzo", rf["numero"])
         if corpo in nascosti:
             continue
-        basso, alto = np.full(3, t), dim - t
-        basso[rf["k"]], alto[rf["k"]] = rf["c"] - rf["sp"] / 2, rf["c"] + rf["sp"] / 2
-        q, nn, _e = mesh_cassa_raccordata(alto - basso, 0.0, origine=basso, passo=25.0)
+        q, nn = mesh_rinforzo(rf, dim, t)
         Q.append(q); N.append(nn); C.append(np.tile(tinte["rinforzo"], (len(q), 1)))
         corpi += [corpo] * len(q)
         faccia = rettangolo_piano(rf["k"], rf["c"] + np.sign(cam[rf["k"]] or 1) * rf["sp"] / 2, dim)
@@ -2111,11 +2176,12 @@ class App(tk.Tk):
 
     # ------------------------------------------------ pannelli di rinforzo
     CAMPI_RINFORZO = {"nome": "", "piano": "XY", "pos": "100", "sp": "6", "guscio": "1.2",
-                      "tipo": "Grid", "infill": "20", "linea": "0.45", "cella": "30"}
+                      "tipo": "Grid", "infill": "20", "linea": "0.45", "cella": "30", "foro": "60"}
 
     def _nuove_variabili_rinforzo(self, dati):
         rv = {k: tk.StringVar(value=str(dati.get(k, v))) for k, v in self.CAMPI_RINFORZO.items()}
         rv["_aperto"] = dati.get("_aperto", False)
+        rv["_bordo"] = tk.StringVar(value="")              # larghezza della cornice attorno al foro
         for k, var in rv.items():
             if not k.startswith("_"):
                 var.trace_add("write", lambda *_: self._programma_aggiornamento())
@@ -2219,12 +2285,16 @@ class App(tk.Tk):
             Campo(fr, rv["sp"], 3, self.f_numero).pack(side="left")
             unita(fr, "/")
             Campo(fr, rv["guscio"], 3, self.f_numero).pack(side="left", padx=(3, 0))
-            fr = riga(4, "Infill")
+            fr = riga(4, "Foro")
+            Campo(fr, rv["foro"], 3, self.f_numero).pack(side="left")
+            unita(fr, "%")
+            tk.Label(fr, textvariable=rv["_bordo"], bg=NERO, fg=ARGENTO_SC, font=piccolo).pack(side="left", padx=(6, 0))
+            fr = riga(5, "Infill")
             self._ciclico(fr, rv["tipo"], TIPI_INFILL).pack(side="left")
             c_inf = Campo(fr, rv["infill"], 2, self.f_numero)
             c_inf.pack(side="left", padx=(4, 0))
             unita(fr, "%")
-            fr = riga(5, "Linea/cella")
+            fr = riga(6, "Linea/cella")
             c_lin = Campo(fr, rv["linea"], 3, self.f_numero)
             c_lin.pack(side="left")
             unita(fr, "/")
@@ -2262,7 +2332,7 @@ class App(tk.Tk):
         for i, rv in enumerate(self.rinforzi, start=1):
             nome = rv["nome"].get().strip() or f"Rinforzo {i}"
             try:
-                rf = {k: leggi_numero(rv[k].get()) for k in ("pos", "sp", "guscio", "infill", "linea", "cella")}
+                rf = {k: leggi_numero(rv[k].get()) for k in ("pos", "sp", "guscio", "infill", "linea", "cella", "foro")}
             except ValueError:
                 err.append(f"{nome}: valore non valido")
                 continue
@@ -2274,10 +2344,18 @@ class App(tk.Tk):
             if not 0 <= rf["guscio"] <= rf["sp"] / 2:
                 err.append(f"{nome}: guscio tra 0 e metà spessore")
                 continue
+            if not 0 <= rf["foro"] <= 95:
+                err.append(f"{nome}: foro tra 0 e 95 %")
+                continue
+            ia, ib = [q for q in range(3) if q != k]
+            lati = np.array([dim[ia], dim[ib]]) - 2 * t
+            bordo = (lati * (1 - rf["foro"] / 100) / 2).min()      # cornice più stretta
+            rv["_bordo"].set(f"↔ {bordo:.0f} mm" if rf["foro"] > 0 else "pieno")
             lista.append({"numero": i, "nome": nome, "k": k, "c": rf["pos"], "sp": rf["sp"],
                           "guscio": rf["guscio"], "tipo": rv["tipo"].get(),
                           "infill": float(np.clip(rf["infill"], 0, 100)),
-                          "linea": max(rf["linea"], 0.1), "cella": max(rf["cella"], 2.0)})
+                          "linea": max(rf["linea"], 0.1), "cella": max(rf["cella"], 2.0),
+                          "foro": rf["foro"]})
         return lista, err
 
     def _cambia_numero_driver(self, delta):
@@ -2550,7 +2628,9 @@ class App(tk.Tk):
             self.stato.set("  ◆  ".join(err_d + err_r + avvisi))
         for rf in rinforzi:                        # i rinforzi occupano volume interno
             ia, ib = [q for q in range(3) if q != rf["k"]]
-            vol_l -= rf["sp"] * (dim[ia] - 2 * t) * (dim[ib] - 2 * t) / 1e6
+            _ia, _ib, _c, semi_f, raggio_f = foro_rinforzo(rf, np.array(dim), t)
+            area_foro = 4 * semi_f[0] * semi_f[1] - (4 - np.pi) * raggio_f ** 2 if rf["foro"] > 0 else 0.0
+            vol_l -= rf["sp"] * ((dim[ia] - 2 * t) * (dim[ib] - 2 * t) - area_foro) / 1e6
         self.volume.set(f"{vol_l:.2f}")
         self._ultimo_disegno = self._geometria(p, drivers, rinforzi)
         if self.pannello_scelto:
