@@ -607,12 +607,18 @@ def cerchio_su_faccia(faccia, u, v, r, scostamento, X, Y, Z, n=72):
 # sezione è un altro piano di taglio. Su ogni piano di taglio si disegna la
 # "faccia di taglio": guscio pieno (perimetri) e infill, come in un pezzo stampato.
 # ----------------------------------------------------------------------------
-COLORE_AVORIO = np.array([0.94, 0.91, 0.85])
-COLORE_INTERNO = np.array([0.86, 0.82, 0.74])
-COLORE_CAMERA = np.array([0.85, 0.78, 0.62])
-COLORE_TAGLIO_PIENO = np.array([0.95, 0.92, 0.84])
-COLORE_TAGLIO_INFILL = np.array([0.78, 0.71, 0.55])
-COLORE_TAGLIO_VUOTO = np.array([0.16, 0.13, 0.08])        # celle vuote dell'infill
+# colori della cassa: filamento bianco (avorio) o nero
+PALETTE = {
+    "Bianco": {"esterno": (0.94, 0.91, 0.85), "interno": (0.86, 0.82, 0.74), "camera": (0.85, 0.78, 0.62),
+               "rinforzo": (0.90, 0.85, 0.72), "pieno": (0.95, 0.92, 0.84), "infill": (0.78, 0.71, 0.55),
+               "vuoto": (0.16, 0.13, 0.08)},
+    "Nero":   {"esterno": (0.30, 0.30, 0.31), "interno": (0.22, 0.22, 0.23), "camera": (0.36, 0.34, 0.31),
+               "rinforzo": (0.34, 0.34, 0.35), "pieno": (0.34, 0.34, 0.35), "infill": (0.52, 0.51, 0.48),
+               "vuoto": (0.06, 0.06, 0.06)},
+}
+COLORE_TAGLIO_PIENO = np.array(PALETTE["Bianco"]["pieno"])
+COLORE_TAGLIO_INFILL = np.array(PALETTE["Bianco"]["infill"])
+COLORE_TAGLIO_VUOTO = np.array(PALETTE["Bianco"]["vuoto"])     # celle vuote dell'infill
 
 # piano di taglio che "toglie" un pannello: (asse, coordinata, verso da tenere)
 def piano_pannello(faccia, dim, t):
@@ -894,6 +900,7 @@ def classifica_punti(geo, P):
     parete = (sd_est < 0) & (sd_int > 0)
     pieno = parete & ((-sd_est < g) | (sd_int < g))
     camere = np.zeros_like(parete)
+    tubi = np.zeros_like(parete)                       # volume pieno dei tubi delle camere
     for d in geo["drivers"]:
         a_n, iu, iv = ASSI_FACCIA[d["_faccia"]]
         u, v = d["_uv"]
@@ -906,7 +913,9 @@ def classifica_punti(geo, P):
         parete &= ~foro
         if d.get("camera"):
             R_in = d["d_camera"] / 2
-            camere |= (rad >= R_in) & (rad <= R_in + d["sp_camera"]) & (prof >= t) & (prof <= dim[a_n] - t)
+            lungo = (prof >= t) & (prof <= dim[a_n] - t)
+            camere |= (rad >= R_in) & (rad <= R_in + d["sp_camera"]) & lungo
+            tubi |= (rad <= R_in + d["sp_camera"]) & lungo
     classi = np.full(parete.shape, ARIA, dtype=np.int8)
     if not geo["stampabile"]:                               # legno: parete piena
         classi[parete] = PIENO
@@ -924,11 +933,40 @@ def classifica_punti(geo, P):
         classi[materiale] = INFILL
         classi[pieno] = PIENO
     classi[camere] = PIENO
+
+    # pannelli di rinforzo: lastra sul piano scelto che riempie tutta la sezione
+    # interna della cassa, con il suo guscio e il suo infill (i tubi delle camere la attraversano)
+    cavita = (sd_int < 0) & ~tubi
+    for rf in geo.get("rinforzi", []):
+        k, c, sp, gr = rf["k"], rf["c"], rf["sp"], rf["guscio"]
+        n = P[..., k] - (c - sp / 2)                   # coordinata nello spessore del rinforzo
+        dentro = cavita & (n >= 0) & (n <= sp) & (classi == ARIA)
+        if not dentro.any():
+            continue
+        if not geo["stampabile"]:
+            classi[dentro] = PIENO
+            continue
+        guscio = dentro & ((n < gr) | (n > sp - gr))
+        nucleo = dentro & ~guscio
+        ia, ib = [q for q in range(3) if q != k]
+        locali = np.stack([P[..., ia][nucleo], P[..., ib][nucleo], n[nucleo]], axis=-1)
+        if rf["tipo"] == "Celle":
+            materiale = np.zeros(len(locali), dtype=bool)
+            for col, q in ((0, ia), (1, ib)):
+                campata = dim[q] - 2 * t
+                passo = campata / max(1, round(campata / rf["cella"]))
+                coord = locali[:, col] - t
+                materiale |= np.abs(coord - passo * np.round(coord / passo)) < rf["linea"] / 2
+        else:
+            materiale = materiale_infill(locali, rf["tipo"], rf["infill"] / 100, rf["linea"])
+        valori = np.where(materiale, INFILL, VUOTO).astype(np.int8)
+        classi[nucleo] = valori
+        classi[guscio] = PIENO
     return classi
 
 
 def faccia_di_taglio(geo, piano, altri_piani):
-    """Rettangoli e colori della faccia di taglio sul piano (asse, c, verso):
+    """Rettangoli e classe (PIENO/INFILL/VUOTO) della faccia di taglio sul piano (asse, c, verso):
     perimetri pieni (guscio), infill, pareti delle camere; vuoto dove c'è aria."""
     chiave = (geo["chiave"], tuple(np.round(piano, 2)), tuple(tuple(np.round(p, 2)) for p in altri_piani))
     if chiave in _CACHE_TAGLI:
@@ -951,9 +989,8 @@ def faccia_di_taglio(geo, piano, altri_piani):
     rett_infill = rettangoli_da_maschera((classi == INFILL) & tieni, h, asse, c, ia, ib)
     rett_vuoti = rettangoli_da_maschera((classi == VUOTO) & tieni, h, asse, c, ia, ib)
     rettangoli = np.concatenate([rett_pieni, rett_infill, rett_vuoti])
-    colori = np.concatenate([np.tile(COLORE_TAGLIO_PIENO, (len(rett_pieni), 1)),
-                             np.tile(COLORE_TAGLIO_INFILL, (len(rett_infill), 1)),
-                             np.tile(COLORE_TAGLIO_VUOTO, (len(rett_vuoti), 1))])
+    colori = np.concatenate([np.full(len(rett_pieni), PIENO), np.full(len(rett_infill), INFILL),
+                             np.full(len(rett_vuoti), VUOTO)]).astype(np.int8)   # classe di ogni rettangolo
     if len(_CACHE_TAGLI) > 40:
         _CACHE_TAGLI.clear()
     _CACHE_TAGLI[chiave] = (rettangoli, colori)
@@ -1035,9 +1072,10 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
 
     # superfici: esterna, interna (le pareti hanno spessore) e camere chiuse
     Q, N, C, corpi = [], [], [], []
+    tinte = PALETTE[geo.get("colore", "Bianco")]
     for quad, norm, etich, colore in (
-            (*mesh_cassa_raccordata(dim, r), COLORE_AVORIO),
-            (*mesh_cassa_raccordata(dim - 2 * t, max(r - t, 0.0), origine=t), COLORE_INTERNO)):
+            (*mesh_cassa_raccordata(dim, r), tinte["esterno"]),
+            (*mesh_cassa_raccordata(dim - 2 * t, max(r - t, 0.0), origine=t), tinte["interno"])):
         tieni = ~np.isin(etich, pannelli_nascosti)
         Q.append(quad[tieni]); N.append(norm[tieni])
         C.append(np.tile(colore, (tieni.sum(), 1)))
@@ -1049,9 +1087,23 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
         if d.get("camera") and corpo not in nascosti:
             R_in = d["d_camera"] / 2
             q, nn, nuvola = mesh_cilindro(d["_faccia"], *d["_uv"], R_in, R_in + d["sp_camera"], dim, t)
-            Q.append(q); N.append(nn); C.append(np.tile(COLORE_CAMERA, (len(q), 1)))
+            Q.append(q); N.append(nn); C.append(np.tile(tinte["camera"], (len(q), 1)))
             corpi += [corpo] * len(q)
             selezionabili.append((corpo, nuvola, "nuvola", f"Camera chiusa {d['numero']}"))
+    for rf in geo.get("rinforzi", []):                # pannelli di rinforzo interni
+        corpo = ("rinforzo", rf["numero"])
+        if corpo in nascosti:
+            continue
+        basso, alto = np.full(3, t), dim - t
+        basso[rf["k"]], alto[rf["k"]] = rf["c"] - rf["sp"] / 2, rf["c"] + rf["sp"] / 2
+        q, nn, _e = mesh_cassa_raccordata(alto - basso, 0.0, origine=basso, passo=25.0)
+        Q.append(q); N.append(nn); C.append(np.tile(tinte["rinforzo"], (len(q), 1)))
+        corpi += [corpo] * len(q)
+        faccia = rettangolo_piano(rf["k"], rf["c"] + np.sign(cam[rf["k"]] or 1) * rf["sp"] / 2, dim)
+        ia, ib = [q2 for q2 in range(3) if q2 != rf["k"]]
+        faccia[:, ia] = np.clip(faccia[:, ia], t, dim[ia] - t)
+        faccia[:, ib] = np.clip(faccia[:, ib], t, dim[ib] - t)
+        selezionabili.append((corpo, faccia, "piano", f"Rinforzo: {rf['nome']}"))
 
     quad, normali, colori = np.concatenate(Q), np.concatenate(N), np.concatenate(C)
     for corpo, stile in evidenziati.items():
@@ -1073,9 +1125,11 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
     # le strisce più sottili di un pixel diventano semitrasparenti e il muro sembra vuoto.
     # Una faccia rivolta verso chi guarda va sopra la cassa, una rivolta all'indietro sotto.
     for i, piano in enumerate(piani):
-        rett, col = faccia_di_taglio(geo, piano, piani[:i] + piani[i + 1:])
+        rett, classi_rett = faccia_di_taglio(geo, piano, piani[:i] + piani[i + 1:])
         if len(rett) == 0:
             continue
+        tavolozza = np.array([(0, 0, 0), tinte["pieno"], tinte["infill"], tinte["vuoto"]])
+        col = tavolozza[classi_rett]
         k, _c, v = piano
         verso_chi_guarda = -v * cam[k] > 1e-6
         pc = Poly3DCollection(list(rett), facecolors=col, edgecolors="none",
@@ -1212,8 +1266,8 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Monitor FDM – Previsione modi e STL")
-        self.geometry("1400x880")
-        self.minsize(1320, 840)
+        self.geometry("1580x880")
+        self.minsize(1560, 840)
         self.configure(bg=NERO)
 
         ft = primo_font_disponibile(self, FONT_TITOLI)
@@ -1242,6 +1296,8 @@ class App(tk.Tk):
             self.driver_vars.append(dv)
         self.driver_corrente = 0
 
+        self.colore = tk.StringVar(value="Bianco")
+        self.rinforzi = []                  # lista di dizionari di StringVar
         self.nome_config = None
         self._istantanea = self.configurazione()
 
@@ -1272,6 +1328,7 @@ class App(tk.Tk):
             variabili += list(dv.values())
             dv["tipo"].trace_add("write", lambda *_: self.after_idle(self._ricostruisci_linguette))
             dv["camera"].trace_add("write", lambda *_: self.after_idle(self._aggiorna_campi_camera))
+        variabili.append(self.colore)
         for var in variabili:
             var.trace_add("write", lambda *_: self._programma_aggiornamento())
         self.aggiorna()
@@ -1307,8 +1364,8 @@ class App(tk.Tk):
         self._barra_superiore()
         principale = self._frame(self)
         principale.pack(fill="both", expand=True, padx=14, pady=(10, 14))
-        principale.columnconfigure(0, weight=3, uniform="col")
-        principale.columnconfigure(1, weight=2, uniform="col")
+        principale.columnconfigure(0, weight=2, uniform="col")
+        principale.columnconfigure(1, weight=1, uniform="col")
         principale.rowconfigure(0, weight=1)
 
         sx, dx = self._frame(principale), self._frame(principale)
@@ -1351,6 +1408,9 @@ class App(tk.Tk):
             "tipo_infill": self.tipo_infill.get(),
             "n_driver": self.n_driver.get(),
             "driver": [{k: var.get() for k, var in dv.items()} for dv in self.driver_vars],
+            "colore": self.colore.get(),
+            "rinforzi": [{k: var.get() for k, var in rv.items() if not k.startswith("_")}
+                         for rv in self.rinforzi],
         }
 
     @staticmethod
@@ -1363,6 +1423,8 @@ class App(tk.Tk):
             "n_driver": N_DRIVER_DEFAULT,
             "driver": [{k: valore_driver_default(d, k) for k in ["tipo", "camera"] + CAMPI_DRIVER}
                        for d in DRIVER_DEFAULT[:MAX_DRIVER]],
+            "colore": "Bianco",
+            "rinforzi": [],
         }
 
     def applica_configurazione(self, c):
@@ -1380,6 +1442,11 @@ class App(tk.Tk):
         self.n_driver.set(max(1, min(MAX_DRIVER, int(c.get("n_driver", N_DRIVER_DEFAULT)))))
         self.driver_corrente = 0
         self._ricostruisci_driver()
+        if c.get("colore") in PALETTE:
+            self.colore.set(c["colore"])
+        self.rinforzi = [self._nuove_variabili_rinforzo(dati) for dati in c.get("rinforzi", [])]
+        self._ricostruisci_rinforzi()
+        self._programma_aggiornamento()
 
     def _modificata(self):
         return self.configurazione() != self._istantanea
@@ -1983,6 +2050,14 @@ class App(tk.Tk):
                      valore=nome).pack(side="left", padx=(0 if i == 0 else 4, 0))
         self.piano_sezione.trace_add("write", lambda *_: self._cambia_piano())
         self.suggerimento = tk.Label(interno, bg=NERO, fg=ORO_CHIARO, font=self.f_numero, justify="left")
+        # colore del filamento: scritta in basso a sinistra, oro al passaggio, clic = cambia
+        self.scritta_colore = tk.Label(interno, textvariable=self.colore, bg=NERO, fg="#ffffff",
+                                       font=self.f_pulsante, cursor="hand2")
+        self.scritta_colore.place(x=12, rely=1.0, y=-10, anchor="sw")
+        self.scritta_colore.bind("<Enter>", lambda _e: self.scritta_colore.configure(fg=ORO_CHIARO))
+        self.scritta_colore.bind("<Leave>", lambda _e: self.scritta_colore.configure(fg="#ffffff"))
+        self.scritta_colore.bind("<Button-1>", lambda _e: self.colore.set(
+            "Nero" if self.colore.get() == "Bianco" else "Bianco"))
         self.bind("<Return>", self._conferma_nascondi)
         self.bind("<KP_Enter>", self._conferma_nascondi)
         self.bind("<Escape>", self._esc)
@@ -1994,6 +2069,9 @@ class App(tk.Tk):
         drv = self._frame(sotto)
         drv.pack(side="right", anchor="n")
         self._pannello_driver(drv)
+        rinf = self._frame(sotto)                         # tra parametri e driver
+        rinf.pack(side="left", fill="both", expand=True, padx=(14, 14))
+        self._pannello_rinforzi(rinf)
 
         self._etichetta(par, "Dimensioni").grid(row=0, column=0, sticky="w", pady=4)
         riga_dim = self._frame(par)
@@ -2011,15 +2089,15 @@ class App(tk.Tk):
         riga_inf.grid(row=3, column=1, columnspan=3, sticky="w")
         self.bottoni_infill = []
         for t in TIPI_INFILL:
-            b = self._pulsante(riga_inf, t, self.tipo_infill, 74)
-            b.pack(side="left", padx=(0, 6))
+            b = self._pulsante(riga_inf, t, self.tipo_infill, 68)
+            b.pack(side="left", padx=(0, 5))
             self.bottoni_infill.append(b)
 
         self.campo_infill = self._campo(par, 4, "% infill", "infill", "%")
         self.campo_linea = self._campo(par, 5, "Linea infill", "linea", "mm")
         self.campo_cella = self._campo(par, 6, "Cella", "cella", "mm")
         self._campo(par, 7, "Raccordo bordi", "raccordo", "mm")
-        par.columnconfigure(0, minsize=150)
+        par.columnconfigure(0, minsize=132)
 
     # ------------------------------------------------------ pannello driver
     def _pannello_driver(self, genitore):
@@ -2030,6 +2108,177 @@ class App(tk.Tk):
         self.barra_linguette = self._frame(genitore)
         self.barra_linguette.pack(anchor="w", padx=12)
         self._ricostruisci_driver()
+
+    # ------------------------------------------------ pannelli di rinforzo
+    CAMPI_RINFORZO = {"nome": "", "piano": "XY", "pos": "100", "sp": "6", "guscio": "1.2",
+                      "tipo": "Grid", "infill": "20", "linea": "0.45", "cella": "30"}
+
+    def _nuove_variabili_rinforzo(self, dati):
+        rv = {k: tk.StringVar(value=str(dati.get(k, v))) for k, v in self.CAMPI_RINFORZO.items()}
+        rv["_aperto"] = dati.get("_aperto", False)
+        for k, var in rv.items():
+            if not k.startswith("_"):
+                var.trace_add("write", lambda *_: self._programma_aggiornamento())
+        rv["tipo"].trace_add("write", lambda *_: self.after_idle(self._aggiorna_campi_rinforzi))
+        return rv
+
+    def _pannello_rinforzi(self, genitore):
+        """Sezione 'Pannelli di rinforzo': elenco a tendina (stile sottoassiemi)."""
+        cornice = Cornice(genitore, raggio=12, margine=2)
+        cornice.pack(fill="both", expand=True)
+        f = cornice.interno
+        testa = self._frame(f)
+        testa.pack(fill="x")
+        self._etichetta(testa, "PANNELLI DI RINFORZO", font=self.f_pulsante).pack(side="left")
+        Pulsante(testa, "+", self.f_pulsante, 30, comando=self._aggiungi_rinforzo).pack(side="right")
+
+        # area scorrevole con la rotella
+        self._tela_rinforzi = tk.Canvas(f, bg=NERO, highlightthickness=0, bd=0, width=200)
+        self._tela_rinforzi.pack(fill="both", expand=True, pady=(6, 0))
+        self.lista_rinforzi = self._frame(self._tela_rinforzi)
+        self._tela_rinforzi.create_window(0, 0, window=self.lista_rinforzi, anchor="nw")
+        self.lista_rinforzi.bind("<Configure>", lambda _e: self._tela_rinforzi.configure(
+            scrollregion=self._tela_rinforzi.bbox("all")))
+
+        def rotella(e):
+            if self.lista_rinforzi.winfo_reqheight() > self._tela_rinforzi.winfo_height():
+                self._tela_rinforzi.yview_scroll(-1 if (e.delta > 0 or e.num == 4) else 1, "units")
+        for w in (self._tela_rinforzi,):
+            w.bind("<Enter>", lambda _e: (self.bind_all("<MouseWheel>", rotella),
+                                          self.bind_all("<Button-4>", rotella),
+                                          self.bind_all("<Button-5>", rotella)))
+            w.bind("<Leave>", lambda _e: (self.unbind_all("<MouseWheel>"),
+                                          self.unbind_all("<Button-4>"), self.unbind_all("<Button-5>")))
+        self._vuoto_rinforzi = tk.Label(f, text="Nessun rinforzo: premi +", bg=NERO, fg=GRIGIO_DIS,
+                                        font=self.f_piccolo)
+        self._ricostruisci_rinforzi()
+
+    def _aggiungi_rinforzo(self):
+        dim = self._ultimo_disegno["dim"] if self._ultimo_disegno else np.array([200, 170, 350.0])
+        for rv in self.rinforzi:
+            rv["_aperto"] = False                    # gli altri si chiudono
+        dati = dict(self.CAMPI_RINFORZO, nome=f"Rinforzo {len(self.rinforzi) + 1}",
+                    pos=f"{dim[2] / 2:g}", _aperto=True)
+        self.rinforzi.append(self._nuove_variabili_rinforzo(dati))
+        self._ricostruisci_rinforzi()
+        self._programma_aggiornamento()
+        self.after(50, lambda: self._tela_rinforzi.yview_moveto(1.0))
+
+    def _togli_rinforzo(self, rv):
+        self.rinforzi.remove(rv)
+        self._ricostruisci_rinforzi()
+        self._programma_aggiornamento()
+
+    def _apri_chiudi_rinforzo(self, rv):
+        rv["_aperto"] = not rv["_aperto"]
+        self.after_idle(self._ricostruisci_rinforzi)
+
+    def _ricostruisci_rinforzi(self):
+        for w in self.lista_rinforzi.winfo_children():
+            w.destroy()
+        self._campi_rinforzi = []
+        if not self.rinforzi:
+            self._vuoto_rinforzi.place(relx=0.5, rely=0.5, anchor="center")
+        else:
+            self._vuoto_rinforzi.place_forget()
+        piccolo = self.f_piccolo
+        for rv in self.rinforzi:
+            blocco = self._frame(self.lista_rinforzi)
+            blocco.pack(fill="x", pady=(0, 6))
+            testa = self._frame(blocco)
+            testa.pack(fill="x")
+            Pulsante(testa, "−" if rv["_aperto"] else "+", piccolo, 24,
+                     comando=lambda rv=rv: self._apri_chiudi_rinforzo(rv)).pack(side="left")
+            tk.Label(testa, textvariable=rv["nome"], bg=NERO, fg=ORO, font=self.f_etichetta,
+                     anchor="w").pack(side="left", padx=(6, 0))
+            Pulsante(testa, "✕", piccolo, 24, comando=lambda rv=rv: self._togli_rinforzo(rv)).pack(side="right")
+            if not rv["_aperto"]:
+                continue
+            corpo = self._frame(blocco)
+            corpo.pack(fill="x", padx=(12, 0), pady=(4, 0))
+
+            def riga(r, etichetta):
+                tk.Label(corpo, text=etichetta, bg=NERO, fg=ORO, font=piccolo).grid(row=r, column=0, sticky="w", pady=2)
+                fr = self._frame(corpo)
+                fr.grid(row=r, column=1, sticky="w", padx=(6, 0))
+                return fr
+
+            def unita(fr, testo):
+                tk.Label(fr, text=testo, bg=NERO, fg=ORO, font=piccolo).pack(side="left", padx=(3, 0))
+
+            fr = riga(0, "Nome")
+            nome = Campo(fr, rv["nome"], 12, self.f_numero)
+            nome.e.config(justify="left")
+            nome.pack(side="left")
+            fr = riga(1, "Piano")
+            self._ciclico(fr, rv["piano"], ("XY", "YZ", "ZX")).pack(side="left")
+            fr = riga(2, "Posizione")
+            Campo(fr, rv["pos"], 4, self.f_numero).pack(side="left")
+            unita(fr, "mm")
+            fr = riga(3, "Sp./guscio")
+            Campo(fr, rv["sp"], 3, self.f_numero).pack(side="left")
+            unita(fr, "/")
+            Campo(fr, rv["guscio"], 3, self.f_numero).pack(side="left", padx=(3, 0))
+            fr = riga(4, "Infill")
+            self._ciclico(fr, rv["tipo"], TIPI_INFILL).pack(side="left")
+            c_inf = Campo(fr, rv["infill"], 2, self.f_numero)
+            c_inf.pack(side="left", padx=(4, 0))
+            unita(fr, "%")
+            fr = riga(5, "Linea/cella")
+            c_lin = Campo(fr, rv["linea"], 3, self.f_numero)
+            c_lin.pack(side="left")
+            unita(fr, "/")
+            c_cel = Campo(fr, rv["cella"], 3, self.f_numero)
+            c_cel.pack(side="left", padx=(3, 0))
+            self._campi_rinforzi.append((rv, c_inf, c_lin, c_cel))
+        self._aggiorna_campi_rinforzi()
+
+    def _ciclico(self, genitore, variabile, opzioni):
+        """Pulsante compatto che mostra il valore e a ogni clic passa al successivo."""
+        larghezza = max(tkfont.Font(root=self, font=self.f_piccolo).measure(o) for o in opzioni) + 34
+        pulsante = Pulsante(genitore, variabile.get() + " ▸", self.f_piccolo, larghezza,
+                            comando=lambda: variabile.set(opzioni[(list(opzioni).index(variabile.get()) + 1)
+                                                                  % len(opzioni)]))
+        traccia = variabile.trace_add("write", lambda *_: pulsante.winfo_exists() and
+                                      pulsante.imposta_testo(variabile.get() + " ▸"))
+        pulsante.bind("<Destroy>", lambda _e: Pulsante._stacca(variabile, traccia), add="+")
+        return pulsante
+
+    def _aggiorna_campi_rinforzi(self):
+        stampabile = MATERIALI[self.materiale.get()]["stampabile"]
+        for rv, c_inf, c_lin, c_cel in getattr(self, "_campi_rinforzi", []):
+            if not c_inf.winfo_exists():
+                continue
+            celle = rv["tipo"].get() == "Celle"
+            c_inf.imposta_attivo(stampabile and not celle)
+            c_lin.imposta_attivo(stampabile)
+            c_cel.imposta_attivo(stampabile and celle)
+
+    def leggi_rinforzi(self, p):
+        """Rinforzi validi come numeri + lista di errori."""
+        dim = np.array([p["X"], p["Y"], p["Z"]])
+        t = p["spessore"]
+        lista, err = [], []
+        for i, rv in enumerate(self.rinforzi, start=1):
+            nome = rv["nome"].get().strip() or f"Rinforzo {i}"
+            try:
+                rf = {k: leggi_numero(rv[k].get()) for k in ("pos", "sp", "guscio", "infill", "linea", "cella")}
+            except ValueError:
+                err.append(f"{nome}: valore non valido")
+                continue
+            k = self.PIANI[rv["piano"].get()]
+            if rf["sp"] <= 0 or not (t + rf["sp"] / 2 <= rf["pos"] <= dim[k] - t - rf["sp"] / 2):
+                err.append(f"{nome}: deve stare dentro la cassa (posizione tra "
+                           f"{t + rf['sp'] / 2:g} e {dim[k] - t - rf['sp'] / 2:g} mm)")
+                continue
+            if not 0 <= rf["guscio"] <= rf["sp"] / 2:
+                err.append(f"{nome}: guscio tra 0 e metà spessore")
+                continue
+            lista.append({"numero": i, "nome": nome, "k": k, "c": rf["pos"], "sp": rf["sp"],
+                          "guscio": rf["guscio"], "tipo": rv["tipo"].get(),
+                          "infill": float(np.clip(rf["infill"], 0, 100)),
+                          "linea": max(rf["linea"], 0.1), "cella": max(rf["cella"], 2.0)})
+        return lista, err
 
     def _cambia_numero_driver(self, delta):
         n = max(1, min(MAX_DRIVER, self.n_driver.get() + delta))
@@ -2267,6 +2516,7 @@ class App(tk.Tk):
         self.campo_infill.imposta_attivo(attivo and not celle)    # con le celle conta il passo
         self.campo_linea.imposta_attivo(attivo)
         self.campo_cella.imposta_attivo(attivo and celle)
+        self._aggiorna_campi_rinforzi()
 
         p, err = self.leggi_parametri()
         if p is None or err:
@@ -2294,7 +2544,15 @@ class App(tk.Tk):
         for gruppo, freq in self.modi.items():
             self.risultati[gruppo].set(f"{freq[0]:.0f}" if freq else "—")
 
-        self._ultimo_disegno = self._geometria(p, drivers)
+        rinforzi, err_r = self.leggi_rinforzi(p)
+        if err_r:
+            self.etichetta_stato.config(fg=ROSSO_ERR)
+            self.stato.set("  ◆  ".join(err_d + err_r + avvisi))
+        for rf in rinforzi:                        # i rinforzi occupano volume interno
+            ia, ib = [q for q in range(3) if q != rf["k"]]
+            vol_l -= rf["sp"] * (dim[ia] - 2 * t) * (dim[ib] - 2 * t) / 1e6
+        self.volume.set(f"{vol_l:.2f}")
+        self._ultimo_disegno = self._geometria(p, drivers, rinforzi)
         if self.pannello_scelto:
             self.after_idle(self._disegna_pannello)
         if self.sezione and self.sezione[1] > self._ultimo_disegno["dim"][self.sezione[0]]:
@@ -2303,7 +2561,7 @@ class App(tk.Tk):
         self._crossover = (p["fc1"], p["fc2"])
         self._ridisegna_spettro()
 
-    def _geometria(self, p, drivers):
+    def _geometria(self, p, drivers, rinforzi=None):
         """Tutto ciò che serve per disegnare e sezionare la cassa."""
         lista = []
         for numero, d in drivers:
@@ -2316,12 +2574,16 @@ class App(tk.Tk):
             "cella": p["cella"],
             "stampabile": MATERIALI[p["materiale"]]["stampabile"],
             "drivers": lista,
+            "rinforzi": rinforzi or [],
+            "colore": self.colore.get(),
         }
         # chiave per riusare le facce di taglio già calcolate se la geometria non cambia
         geo["chiave"] = (tuple(geo["dim"]), geo["t"], geo["r"], geo["guscio"], geo["infill"], geo["linea"], geo["cella"],
                          geo["tipo_infill"], geo["stampabile"],
                          tuple((d["_faccia"], *d["_uv"], d["foro"], d.get("camera"),
-                                d.get("d_camera"), d.get("sp_camera")) for d in lista))
+                                d.get("d_camera"), d.get("sp_camera")) for d in lista),
+                         tuple(tuple(sorted((k, v) for k, v in rf.items() if k != "nome"))
+                               for rf in geo["rinforzi"]))
         return geo
 
     def _ridisegna_spettro(self):
