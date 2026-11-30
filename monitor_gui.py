@@ -92,6 +92,7 @@ DEFAULT = {
     "spessore": 8.0,
     "guscio": 1.2,                          # spessore dei perimetri (pareti piene) di ogni muro
     "infill": 20.0,
+    "linea": 0.45,                          # larghezza di linea dell'infill (mm)
     "raccordo": 5.0,
     "fc1": 400.0,                           # woofer / medio
     "fc2": 3000.0,                          # medio / tweeter
@@ -605,7 +606,6 @@ def cerchio_su_faccia(faccia, u, v, r, scostamento, X, Y, Z, n=72):
 # sezione è un altro piano di taglio. Su ogni piano di taglio si disegna la
 # "faccia di taglio": guscio pieno (perimetri) e infill, come in un pezzo stampato.
 # ----------------------------------------------------------------------------
-LARGHEZZA_LINEA = 0.45        # mm, larghezza di estrusione usata per disegnare l'infill
 COLORE_AVORIO = np.array([0.94, 0.91, 0.85])
 COLORE_INTERNO = np.array([0.86, 0.82, 0.74])
 COLORE_CAMERA = np.array([0.85, 0.78, 0.62])
@@ -773,10 +773,10 @@ def taglia_poligoni(quad, colori, piani, eps=1e-6):
 _GIROIDE = {}
 
 
-def parametri_giroide(densita):
+def parametri_giroide(densita, w):
     """Numero d'onda k e soglia tau del giroide (|f| < tau) per avere circa la
-    densità richiesta con pareti spesse LARGHEZZA_LINEA."""
-    chiave = round(densita, 3)
+    densità richiesta con pareti spesse w (larghezza di linea)."""
+    chiave = (round(densita, 3), round(w, 3))
     if chiave not in _GIROIDE:
         rng = np.random.default_rng(0)
         P = rng.uniform(0, 2 * np.pi, (60000, 3))
@@ -787,12 +787,12 @@ def parametri_giroide(densita):
         gy = -np.sin(x) * np.sin(y) + np.cos(y) * np.cos(z)
         gz = -np.sin(y) * np.sin(z) + np.cos(z) * np.cos(x)
         G = np.sqrt(gx ** 2 + gy ** 2 + gz ** 2)[np.abs(f) < 0.05].mean()
-        k = min(2 * tau / (LARGHEZZA_LINEA * G), np.pi / LARGHEZZA_LINEA)
+        k = min(2 * tau / (w * G), np.pi / w)
         _GIROIDE[chiave] = (k, tau)
     return _GIROIDE[chiave]
 
 
-def materiale_infill(P, tipo, densita):
+def materiale_infill(P, tipo, densita, w):
     """True dove c'è materiale dell'infill (stampa con l'asse z verso l'alto)."""
     if densita <= 0:
         return np.zeros(P.shape[:-1], dtype=bool)
@@ -800,12 +800,11 @@ def materiale_infill(P, tipo, densita):
         return np.ones(P.shape[:-1], dtype=bool)
     x, y, z = P[..., 0], P[..., 1], P[..., 2]
     if tipo == "Gyroid":
-        k, tau = parametri_giroide(densita)
+        k, tau = parametri_giroide(densita, w)
         f = (np.sin(k * x) * np.cos(k * y) + np.sin(k * y) * np.cos(k * z)
              + np.sin(k * z) * np.cos(k * x))
         return np.abs(f) < tau
     # Grid: due famiglie di pareti verticali a ±45°, passo s tale che 2w/s - (w/s)² = densità
-    w = LARGHEZZA_LINEA
     s = w / (1 - np.sqrt(1 - densita))
     a, b = (x + y) / np.sqrt(2), (x - y) / np.sqrt(2)
     return (np.abs(a - s * np.round(a / s)) < w / 2) | (np.abs(b - s * np.round(b / s)) < w / 2)
@@ -879,7 +878,7 @@ def faccia_di_taglio(geo, piano, altri_piani):
     nucleo = parete & ~pieno
     if geo["stampabile"]:
         infill = np.zeros_like(nucleo)
-        infill[nucleo] = materiale_infill(P[nucleo], geo["tipo_infill"], geo["infill"] / 100)
+        infill[nucleo] = materiale_infill(P[nucleo], geo["tipo_infill"], geo["infill"] / 100, geo["linea"])
     else:
         pieno, infill = parete, np.zeros_like(parete)             # legno: parete piena
     tieni = np.ones_like(parete)
@@ -1717,7 +1716,8 @@ class App(tk.Tk):
             self.bottoni_infill.append(b)
 
         self.campo_infill = self._campo(par, 4, "% infill", "infill", "%")
-        self._campo(par, 5, "Raccordo bordi", "raccordo", "mm")
+        self.campo_linea = self._campo(par, 5, "Linea infill", "linea", "mm")
+        self._campo(par, 6, "Raccordo bordi", "raccordo", "mm")
         par.columnconfigure(0, minsize=150)
 
     # ------------------------------------------------------ pannello driver
@@ -1941,6 +1941,8 @@ class App(tk.Tk):
             err.append("spessore muri non compatibile con le dimensioni")
         if not 0 <= p["guscio"] <= p["spessore"] / 2:
             err.append("guscio tra 0 e metà dello spessore muri")
+        if not 0.1 <= p["linea"] <= 2.0:
+            err.append("linea infill tra 0,1 e 2 mm")
         if not 0 <= p["infill"] <= 100:
             err.append("% infill tra 0 e 100")
         if p["raccordo"] < 0 or p["raccordo"] > min(p["X"], p["Y"], p["Z"]) / 2:
@@ -1959,6 +1961,7 @@ class App(tk.Tk):
         for b in self.bottoni_infill:
             b.config_stato("normal" if attivo else "disabled")
         self.campo_infill.imposta_attivo(attivo)
+        self.campo_linea.imposta_attivo(attivo)
 
         p, err = self.leggi_parametri()
         if p is None or err:
@@ -2002,12 +2005,12 @@ class App(tk.Tk):
         geo = {
             "dim": np.array([p["X"], p["Y"], p["Z"]], dtype=float),
             "t": p["spessore"], "r": p["raccordo"], "guscio": p["guscio"],
-            "infill": p["infill"], "tipo_infill": p["tipo_infill"],
+            "infill": p["infill"], "tipo_infill": p["tipo_infill"], "linea": p["linea"],
             "stampabile": MATERIALI[p["materiale"]]["stampabile"],
             "drivers": lista,
         }
         # chiave per riusare le facce di taglio già calcolate se la geometria non cambia
-        geo["chiave"] = (tuple(geo["dim"]), geo["t"], geo["r"], geo["guscio"], geo["infill"],
+        geo["chiave"] = (tuple(geo["dim"]), geo["t"], geo["r"], geo["guscio"], geo["infill"], geo["linea"],
                          geo["tipo_infill"], geo["stampabile"],
                          tuple((d["_faccia"], *d["_uv"], d["foro"], d.get("camera"),
                                 d.get("d_camera"), d.get("sp_camera")) for d in lista))
