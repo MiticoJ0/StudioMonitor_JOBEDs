@@ -77,11 +77,14 @@ matplotlib.rcParams.update({
 # ----------------------------------------------------------------------------
 # Materiali selezionabili. "stampabile" = False disattiva i campi di infill.
 # Le proprietà meccaniche (E, nu, rho) verranno aggiunte nella fase dei modi.
+# Proprietà indicative (pezzo pieno): E [GPa], densità [kg/m³], Poisson.
+# PA6-CF: E nel piano X-Y dal datasheet Bambu (4430 ± 310 MPa). Gli altri sono
+# valori tipici: si possono correggere nei campi E, ρ, ν dell'interfaccia.
 MATERIALI = {
-    "PETG":    {"stampabile": True},
-    "PA6-CF":  {"stampabile": True},
-    "PC":      {"stampabile": True},
-    "Betulla": {"stampabile": False},
+    "PETG":    {"stampabile": True,  "E": 2.0,  "rho": 1270, "nu": 0.38},
+    "PA6-CF":  {"stampabile": True,  "E": 4.43, "rho": 1200, "nu": 0.35},
+    "PC":      {"stampabile": True,  "E": 2.3,  "rho": 1200, "nu": 0.37},
+    "Betulla": {"stampabile": False, "E": 9.0,  "rho": 680,  "nu": 0.30},
 }
 
 TIPI_INFILL = ["Grid", "Gyroid", "Celle"]
@@ -95,6 +98,8 @@ DEFAULT = {
     "linea": 0.45,                          # larghezza di linea dell'infill (mm) = spessore costole
     "cella": 30.0,                          # infill "Celle": passo delle costole (mm)
     "raccordo": 5.0,
+    "E": 2.0, "rho": 1270.0, "nu": 0.38,    # proprietà del materiale (GPa, kg/m³, -)
+    "porta_d": 0.0, "porta_l": 100.0,       # porta reflex: diametro e lunghezza (mm), 0 = cassa chiusa
     "fc1": 400.0,                           # woofer / medio
     "fc2": 3000.0,                          # medio / tweeter
 }
@@ -1334,10 +1339,15 @@ def disegna_spettro(ax, fc1, fc2, modi):
     ax.annotate("2'", (fc2, 0), xycoords=("data", "axes fraction"), xytext=(0, -17),
                 textcoords="offset points", ha="center", va="top", fontsize=11, color=ORO_CHIARO)
 
+    # pannelli in alto, aria interna in basso, porta reflex su tutta l'altezza
+    fasce = {"Aria interna": (0.05, 0.38), "Porta reflex": (0.0, 1.0)}
     for gruppo, frequenze in modi.items():
-        for f in frequenze:
+        colore = COLORI_MODI.get(gruppo) or COLORI_ALTRI[gruppo]
+        y0, y1 = fasce.get(gruppo, (0.45, 0.82))
+        for f in frequenze[:12 if gruppo != "Aria interna" else 10]:
             if 20 <= f <= 20000:
-                ax.axvline(f, ymin=0.05, ymax=0.8, color=COLORI_MODI[gruppo], lw=1)
+                ax.axvline(f, ymin=y0, ymax=y1, color=colore, lw=1.6 if gruppo == "Porta reflex" else 1,
+                           ls="--" if gruppo == "Porta reflex" else "-")
 
     # riquadro del grafico con angoli arrotondati: tutto il contenuto viene
     # ritagliato sulla sua forma. mutation_aspect = larghezza/altezza in pixel
@@ -1371,6 +1381,155 @@ def disegna_spettro(ax, fc1, fc2, modi):
 # ----------------------------------------------------------------------------
 # APPLICAZIONE
 # ----------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
+# MODI NATURALI (piastre, aria interna, porta reflex)
+# Stesso modello del programma "frequenze_cassa_app.py", esteso a:
+#  - pareti a sandwich stampate (guscio pieno + nucleo di infill)
+#  - bordi appoggiati (soluzione esatta) o incastrati (formula di Warburton)
+#  - pannelli divisi in campi dai rinforzi (linee di appoggio)
+# ----------------------------------------------------------------------------
+C_ARIA = 343.0                      # velocità del suono nell'aria [m/s]
+VINCOLI = ["Appoggiati", "Incastrati"]
+COLORI_ALTRI = {"Aria interna": "#b388ff", "Porta reflex": "#ffb74d"}
+
+
+def rigidezza_parete(h, g, E, rho, nu, stampabile, tipo, densita, w, cella):
+    """Rigidezza flessionale D [N·m] e massa per unità di superficie m'' [kg/m²]
+    di una parete spessa h (tutto in unità SI).
+    Parete stampata = sandwich: due gusci pieni spessi g e un nucleo spesso
+    h_c = h - 2g con modulo e densità equivalenti dell'infill:
+        D   = [E (h³ - h_c³) + E_c h_c³] / [12 (1 - ν²)]
+        m'' = ρ·2g + ρ_c·h_c
+    Modulo equivalente del nucleo (stime da scaffold/lattice, indicative):
+        Celle  : costole allineate alla flessione  -> E_c = E·w/s,   φ = 1 - (1 - w/s)²
+        Grid   : pareti a ±45° (domina la flessione delle pareti) -> E_c ≈ E·φ/4
+        Gyroid : reticolo a flessione (Gibson-Ashby)               -> E_c ≈ E·φ²"""
+    if not stampabile:                                 # legno/pannello pieno
+        return E * h ** 3 / (12 * (1 - nu ** 2)), rho * h
+    g = min(g, h / 2)
+    hc = h - 2 * g
+    if tipo == "Celle":
+        frazione = min(w / cella, 1.0)
+        phi, Ec = 1 - (1 - frazione) ** 2, E * frazione
+    elif tipo == "Gyroid":
+        phi = densita
+        Ec = E * phi ** 2
+    else:
+        phi = densita
+        Ec = E * phi / 4
+    D = (E * (h ** 3 - hc ** 3) + Ec * hc ** 3) / (12 * (1 - nu ** 2))
+    return D, rho * 2 * g + rho * phi * hc
+
+
+def modi_piastra(a, b, D, ms, nu, vincolo="Appoggiati", n_max=5):
+    """Frequenze [Hz] di una piastra rettangolare a × b [m] con rigidezza D e
+    massa m''. Formula di Warburton:
+        f = (π/2) √(D/m'') · √(G_m⁴/a⁴ + G_n⁴/b⁴ + 2(ν H_m H_n + (1-ν) J_m J_n)/(a² b²))
+    Appoggiati: G = m, H = J = m²  (coincide con la soluzione esatta di Navier)
+    Incastrati: G_1 = 1.506, H_1 = J_1 = 1.248;  m ≥ 2: G = m + ½, H = J = G²(1 - 2/(Gπ))
+    Restituisce lista ordinata di (f, m, n)."""
+    def coeff(m):
+        if vincolo == "Appoggiati":
+            return m, m * m, m * m
+        if m == 1:
+            return 1.506, 1.248, 1.248
+        G = m + 0.5
+        H = G * G * (1 - 2 / (G * np.pi))
+        return G, H, H
+    k = np.pi / 2 * np.sqrt(D / ms)
+    modi = []
+    for m in range(1, n_max + 1):
+        Gm, Hm, Jm = coeff(m)
+        for n in range(1, n_max + 1):
+            Gn, Hn, Jn = coeff(n)
+            radice = (Gm / a) ** 4 + (Gn / b) ** 4 + 2 * (nu * Hm * Hn + (1 - nu) * Jm * Jn) / (a * b) ** 2
+            modi.append((k * np.sqrt(radice), m, n))
+    return sorted(modi)
+
+
+def modi_aria(Lx, Ly, Lz, n_max=4):
+    """Modi acustici dell'aria in una scatola rigida [m]: f = c/2 √((nx/Lx)² + (ny/Ly)² + (nz/Lz)²)."""
+    modi = []
+    for nx in range(n_max + 1):
+        for ny in range(n_max + 1):
+            for nz in range(n_max + 1):
+                if nx or ny or nz:
+                    f = C_ARIA / 2 * np.sqrt((nx / Lx) ** 2 + (ny / Ly) ** 2 + (nz / Lz) ** 2)
+                    modi.append((f, nx, ny, nz))
+    return sorted(modi)
+
+
+def freq_porta(V, d, L):
+    """Accordo reflex (Helmholtz). V [m³], d diametro [m], L lunghezza [m]:
+    f_b = c/(2π) √(S / (V L_eff)),  L_eff = L + 1.463·d/2."""
+    S = np.pi * d ** 2 / 4
+    return C_ARIA / (2 * np.pi) * np.sqrt(S / (V * (L + 1.463 * d / 2)))
+
+
+def campi_pannello(L, t, rinforzi, asse):
+    """Tratti liberi [m] lungo un lato interno del pannello (lungo l'asse 'asse'),
+    tra le pareti e i rinforzi perpendicolari a quell'asse (in mm in ingresso)."""
+    tagli = sorted((rf["c"] - rf["sp"] / 2, rf["c"] + rf["sp"] / 2) for rf in rinforzi if rf["k"] == asse)
+    campi, inizio = [], t
+    for c0, c1 in tagli:
+        if c0 > inizio:
+            campi.append((c0 - inizio) / 1000)
+        inizio = max(inizio, c1)
+    if L - t > inizio:
+        campi.append((L - t - inizio) / 1000)
+    return [c for c in campi if c > 1e-3]
+
+
+def calcola_modi(p, rinforzi, volume_l):
+    """Tutti i modi della cassa. p: parametri della GUI (mm, GPa, kg/m³);
+    rinforzi: lista dei rinforzi validi. Restituisce dizionario con le liste
+    di (f, descrizione) per gruppo, ordinate per frequenza."""
+    X, Y, Z, t = p["X"], p["Y"], p["Z"], p["spessore"]
+    D, ms = rigidezza_parete(t / 1000, p["guscio"] / 1000, p["E"] * 1e9, p["rho"], p["nu"],
+                             MATERIALI[p["materiale"]]["stampabile"], p["tipo_infill"],
+                             p["infill"] / 100, p["linea"], p["cella"])
+    dim = (X, Y, Z)
+    gruppi = {"Laterali": (1, 2), "Sopra/Sotto": (0, 1), "Fronte/Retro": (0, 2)}   # assi del piano
+    risultato = {}
+    for nome, (ia, ib) in gruppi.items():
+        modi = []
+        campi_a = campi_pannello(dim[ia], t, rinforzi, ia)
+        campi_b = campi_pannello(dim[ib], t, rinforzi, ib)
+        multipli = len(campi_a) * len(campi_b) > 1
+        for i, a in enumerate(campi_a):
+            for j, b in enumerate(campi_b):
+                etichetta = f" campo {i + 1}·{j + 1}" if multipli else ""
+                for f, m, n in modi_piastra(a, b, D, ms, p["nu"], p["vincolo"]):
+                    modi.append((f, f"{nome}{etichetta} ({m},{n}) {a * 1000:.0f}×{b * 1000:.0f} mm"))
+        risultato[nome] = sorted(modi)
+    Lx, Ly, Lz = [(L - 2 * t) / 1000 for L in dim]
+    risultato["Aria interna"] = [(f, f"Aria ({x},{y},{z})") for f, x, y, z in modi_aria(Lx, Ly, Lz)]
+    risultato["Porta reflex"] = []
+    if p["porta_d"] > 0 and p["porta_l"] > 0 and volume_l > 0:
+        fb = freq_porta(volume_l / 1000, p["porta_d"] / 1000, p["porta_l"] / 1000)
+        risultato["Porta reflex"] = [(fb, f"Porta reflex Ø{p['porta_d']:g}×{p['porta_l']:g} mm")]
+    return risultato
+
+
+def modi_vicini_ai_crossover(modi, crossover):
+    """Per ogni crossover, i modi entro ±1/3 d'ottava: prima pannelli e porta
+    (elencati), poi l'aria interna (solo il numero di modi)."""
+    r = 2 ** (1 / 3)
+    righe = []
+    for fx in crossover:
+        def vicini(gruppi):
+            return sorted((f, d) for g in gruppi for f, d in modi.get(g, []) if fx / r <= f <= fx * r)
+        strutturali = vicini(list(COLORI_MODI) + ["Porta reflex"])
+        aria = vicini(["Aria interna"])
+        parti = [f"{d.split(' (')[0]} {f:.0f} Hz" for f, d in strutturali[:4]]
+        if len(strutturali) > 4:
+            parti.append(f"+{len(strutturali) - 4} modi pannelli")
+        if aria:
+            parti.append(f"{len(aria)} modi dell'aria")
+        righe.append(f"Xover {fx:g} Hz: " + (", ".join(parti) if parti else "nessun modo entro ±1/3 d'ottava"))
+    return righe
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -1391,10 +1550,13 @@ class App(tk.Tk):
         self.v = {k: tk.StringVar(value=f"{val:g}") for k, val in DEFAULT.items()}
         self.materiale = tk.StringVar(value="PETG")
         self.tipo_infill = tk.StringVar(value=TIPI_INFILL[0])
-        self.risultati = {k: tk.StringVar(value="—") for k in COLORI_MODI}
+        self.risultati = {k: tk.StringVar(value="—") for k in list(COLORI_MODI) + list(COLORI_ALTRI)}
+        self.vincolo = tk.StringVar(value=VINCOLI[0])
+        self.avvisi_crossover = tk.StringVar(value="")
+        self._ultimi_modi = None
         self.volume = tk.StringVar(value="—")
         self.stato = tk.StringVar(value="")
-        self.modi = {k: [] for k in COLORI_MODI}
+        self.modi = {k: [] for k in list(COLORI_MODI) + list(COLORI_ALTRI)}
 
         # driver: un set di variabili per ognuno dei MAX_DRIVER possibili
         self.n_driver = tk.IntVar(value=N_DRIVER_DEFAULT)
@@ -1437,7 +1599,8 @@ class App(tk.Tk):
             variabili += list(dv.values())
             dv["tipo"].trace_add("write", lambda *_: self.after_idle(self._ricostruisci_linguette))
             dv["camera"].trace_add("write", lambda *_: self.after_idle(self._aggiorna_campi_camera))
-        variabili.append(self.colore)
+        variabili += [self.colore, self.vincolo]
+        self.materiale.trace_add("write", lambda *_: self._proprieta_materiale())
         for var in variabili:
             var.trace_add("write", lambda *_: self._programma_aggiornamento())
         self.aggiorna()
@@ -1489,7 +1652,7 @@ class App(tk.Tk):
                                         font=self.f_numero, wraplength=850, justify="left")
         self.etichetta_stato.pack(side="left")
         Pulsante(basso, "ESPORTA STL", self.f_pulsante, stato="disabled").pack(side="right")
-        Pulsante(basso, "CALCOLA MODI", self.f_pulsante, stato="disabled").pack(side="right", padx=8)
+        Pulsante(basso, "ESPORTA MODI", self.f_pulsante, comando=self._esporta_modi).pack(side="right", padx=8)
 
     # ------------------------------------------------ barra configurazioni
     def _barra_superiore(self):
@@ -1518,6 +1681,7 @@ class App(tk.Tk):
             "n_driver": self.n_driver.get(),
             "driver": [{k: var.get() for k, var in dv.items()} for dv in self.driver_vars],
             "colore": self.colore.get(),
+            "vincolo": self.vincolo.get(),
             "rinforzi": [{k: var.get() for k, var in rv.items() if not k.startswith("_")}
                          for rv in self.rinforzi],
         }
@@ -1533,10 +1697,20 @@ class App(tk.Tk):
             "driver": [{k: valore_driver_default(d, k) for k in ["tipo", "camera"] + CAMPI_DRIVER}
                        for d in DRIVER_DEFAULT[:MAX_DRIVER]],
             "colore": "Bianco",
+            "vincolo": VINCOLI[0],
             "rinforzi": [],
         }
 
     def applica_configurazione(self, c):
+        self._caricamento = True
+        if c.get("materiale") in MATERIALI:
+            self.materiale.set(c["materiale"])
+        if not {"E", "rho", "nu"} <= set(c.get("parametri", {})):   # configurazioni vecchie
+            self._caricamento = False
+            self._proprieta_materiale()
+            self._caricamento = True
+        if c.get("vincolo") in VINCOLI:
+            self.vincolo.set(c["vincolo"])
         for k, val in c.get("parametri", {}).items():
             if k in self.v:
                 self.v[k].set(str(val))
@@ -1553,9 +1727,17 @@ class App(tk.Tk):
         self._ricostruisci_driver()
         if c.get("colore") in PALETTE:
             self.colore.set(c["colore"])
+        self._caricamento = False
         self.rinforzi = [self._nuove_variabili_rinforzo(dati) for dati in c.get("rinforzi", [])]
         self._ricostruisci_rinforzi()
         self._programma_aggiornamento()
+
+    def _proprieta_materiale(self):
+        if getattr(self, "_caricamento", False):
+            return
+        m = MATERIALI[self.materiale.get()]
+        for k in ("E", "rho", "nu"):
+            self.v[k].set(f"{m[k]:g}")
 
     def _modificata(self):
         return self.configurazione() != self._istantanea
@@ -2326,7 +2508,7 @@ class App(tk.Tk):
                 tk.Label(fr, text=testo, bg=NERO, fg=ORO, font=piccolo).pack(side="left", padx=(3, 0))
 
             fr = riga(0, "Nome")
-            nome = Campo(fr, rv["nome"], 12, self.f_numero)
+            nome = Campo(fr, rv["nome"], 10, self.f_numero)
             nome.e.config(justify="left")
             nome.pack(side="left")
             fr = riga(1, "Piano")
@@ -2406,7 +2588,7 @@ class App(tk.Tk):
             ia, ib = [q for q in range(3) if q != k]
             lati = np.array([dim[ia], dim[ib]]) - 2 * t
             bordo = (lati * (1 - rf["foro"] / 100) / 2).min()      # cornice più stretta
-            rv["_bordo"].set(f"↔ {bordo:.0f} mm" if rf["foro"] > 0 else "pieno")
+            rv["_bordo"].set(f"↔{bordo:.0f}" if rf["foro"] > 0 else "pieno")
             lista.append({"numero": i, "nome": nome, "k": k, "c": rf["pos"], "sp": rf["sp"],
                           "guscio": rf["guscio"], "tipo": rv["tipo"].get(),
                           "infill": float(np.clip(rf["infill"], 0, 100)),
@@ -2555,25 +2737,46 @@ class App(tk.Tk):
     def _colonna_destra(self, f):
         f.columnconfigure(0, weight=1)
 
-        # Materiale e Crossover nella stessa griglia: i riquadri stanno subito
-        # dopo il titolo più lungo e restano allineati fra loro
+        # Materiale, proprietà e Crossover nella stessa griglia: i riquadri stanno
+        # subito dopo il titolo più lungo e restano allineati fra loro
         alto = self._frame(f)
         alto.grid(row=0, column=0, rowspan=2, sticky="w")
         self._etichetta(alto, "Materiale").grid(row=0, column=0, sticky="nw", pady=(8, 0))
         griglia = self._frame(alto)
         griglia.grid(row=0, column=1, sticky="w", padx=(10, 0))
         for i, nome in enumerate(MATERIALI):
-            self._pulsante(griglia, nome, self.materiale, 110).grid(
-                row=i // 2, column=i % 2, padx=4, pady=4)
+            self._pulsante(griglia, nome, self.materiale, 104).grid(
+                row=i // 2, column=i % 2, padx=4, pady=3)
+        # mini tabella con le proprietà del materiale scelto (modificabili)
+        cornice = Cornice(alto, raggio=10, margine=2, adatta=True)
+        cornice.grid(row=0, column=2, sticky="nw", padx=(10, 0))
+        tabella = cornice.interno
+        for r, (k, nome, unita) in enumerate([("E", "E", "GPa"), ("nu", "ν", "–"), ("rho", "ρ", "kg/m³")]):
+            self._etichetta(tabella, nome).grid(row=r, column=0, sticky="w", padx=(0, 6))
+            self._entry(tabella, k, 4).grid(row=r, column=1, pady=1)
+            self._etichetta(tabella, unita, font=self.f_piccolo).grid(row=r, column=2, sticky="w", padx=(4, 0))
 
-        self._etichetta(alto, "Crossover").grid(row=1, column=0, sticky="nw", pady=(20, 0))
+        self._etichetta(alto, "Crossover").grid(row=2, column=0, sticky="nw", pady=(20, 0))
         cornice = Cornice(alto, raggio=12, margine=4, adatta=True)
         box = cornice.interno
-        cornice.grid(row=1, column=1, sticky="w", padx=(14, 0), pady=(12, 0))
+        cornice.grid(row=2, column=1, sticky="nw", padx=(14, 0), pady=(12, 0))
         for r, (k, nome) in enumerate([("fc1", "1"), ("fc2", "2")]):
             self._etichetta(box, nome).grid(row=r, column=0, sticky="w", padx=(0, 8))
-            self._entry(box, k, 8).grid(row=r, column=1, pady=3)
+            self._entry(box, k, 6).grid(row=r, column=1, pady=3)
             self._etichetta(box, "Hz").grid(row=r, column=2, padx=(6, 0))
+        # porta reflex e vincolo dei bordi dei pannelli
+        cornice = Cornice(alto, raggio=12, margine=4, adatta=True)
+        box = cornice.interno
+        cornice.grid(row=2, column=2, sticky="nw", padx=(10, 0), pady=(12, 0))
+        self._etichetta(box, "Porta Ø / L", font=self.f_piccolo).grid(row=0, column=0, sticky="w")
+        riga = self._frame(box)
+        riga.grid(row=0, column=1, sticky="w", padx=(6, 0), pady=3)
+        self._entry(riga, "porta_d", 3).pack(side="left")
+        self._etichetta(riga, "/", font=self.f_piccolo).pack(side="left", padx=3)
+        self._entry(riga, "porta_l", 3).pack(side="left")
+        self._etichetta(riga, "mm", font=self.f_piccolo).pack(side="left", padx=(4, 0))
+        self._etichetta(box, "Bordi", font=self.f_piccolo).grid(row=1, column=0, sticky="w")
+        self._ciclico(box, self.vincolo, VINCOLI).grid(row=1, column=1, sticky="w", padx=(6, 0), pady=3)
 
         cornice = Cornice(f)
         interno = cornice.interno
@@ -2590,17 +2793,21 @@ class App(tk.Tk):
         self.canvasf.mpl_connect("resize_event", lambda _e: self._ridisegna_spettro())
 
         ris = self._frame(f)
-        ris.grid(row=3, column=0, sticky="ew", padx=4, pady=(14, 0))
-        self._etichetta(ris, "MODI NATURALI PANNELLI", font=self.f_titolo).grid(
-            row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
-        for r, gruppo in enumerate(COLORI_MODI, start=1):
-            tk.Label(ris, text="◆", bg=NERO, fg=COLORI_MODI[gruppo]).grid(row=r, column=0, sticky="w")
+        ris.grid(row=3, column=0, sticky="ew", padx=4, pady=(12, 0))
+        self._etichetta(ris, "MODI NATURALI", font=self.f_titolo).grid(
+            row=0, column=0, columnspan=4, sticky="w", pady=(0, 4))
+        colori = dict(COLORI_MODI, **COLORI_ALTRI)
+        for r, gruppo in enumerate(colori, start=1):
+            tk.Label(ris, text="◆", bg=NERO, fg=colori[gruppo]).grid(row=r, column=0, sticky="w")
             self._etichetta(ris, gruppo).grid(row=r, column=1, sticky="w", padx=(6, 24))
             self._valore(ris, self.risultati[gruppo]).grid(row=r, column=2, sticky="e")
             self._etichetta(ris, "Hz").grid(row=r, column=3, sticky="w", padx=(6, 0))
-        self._etichetta(ris, "Volume interno").grid(row=4, column=1, sticky="w", padx=(6, 24), pady=(10, 0))
-        self._valore(ris, self.volume).grid(row=4, column=2, sticky="e", pady=(10, 0))
-        self._etichetta(ris, "L").grid(row=4, column=3, sticky="w", padx=(6, 0), pady=(10, 0))
+        r = len(colori) + 1
+        self._etichetta(ris, "Volume interno").grid(row=r, column=1, sticky="w", padx=(6, 24), pady=(6, 0))
+        self._valore(ris, self.volume).grid(row=r, column=2, sticky="e", pady=(6, 0))
+        self._etichetta(ris, "L").grid(row=r, column=3, sticky="w", padx=(6, 0), pady=(6, 0))
+        tk.Label(ris, textvariable=self.avvisi_crossover, bg=NERO, fg=ARGENTO_SC, font=self.f_piccolo,
+                 justify="left", wraplength=470).grid(row=r + 1, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
     # ---------------------------------------------------------- aggiornamento
     def _programma_aggiornamento(self):
@@ -2625,6 +2832,10 @@ class App(tk.Tk):
             err.append("spessore muri non compatibile con le dimensioni")
         if not 0 <= p["guscio"] <= p["spessore"] / 2:
             err.append("guscio tra 0 e metà dello spessore muri")
+        if p["E"] <= 0 or p["rho"] <= 0 or not 0 <= p["nu"] < 0.5:
+            err.append("materiale: E e ρ > 0, ν tra 0 e 0,5")
+        if p["porta_d"] < 0 or p["porta_l"] < 0:
+            err.append("porta reflex: valori ≥ 0")
         if not 0.1 <= p["linea"] <= 2.0:
             err.append("linea infill tra 0,1 e 2 mm")
         if p["cella"] < 2 or p["cella"] <= p["linea"]:
@@ -2636,6 +2847,7 @@ class App(tk.Tk):
         if not 20 <= p["fc1"] < p["fc2"] <= 20000:
             err.append("crossover: serve 20 ≤ 1 < 2 ≤ 20000 Hz")
         p["materiale"] = self.materiale.get()
+        p["vincolo"] = self.vincolo.get()
         p["tipo_infill"] = self.tipo_infill.get()
         return p, err
 
@@ -2673,10 +2885,6 @@ class App(tk.Tk):
                 vol_l -= np.pi * R_est ** 2 * max(L_int, 0) / 1e6
         self.volume.set(f"{vol_l:.2f}")
 
-        # PUNTO DI AGGANCIO 1: qui verrà chiamato il calcolo dei modi dei pannelli,
-        # che riempirà self.modi = {"Laterali": [...], "Sopra/Sotto": [...], "Fronte/Retro": [...]}
-        for gruppo, freq in self.modi.items():
-            self.risultati[gruppo].set(f"{freq[0]:.0f}" if freq else "—")
 
         rinforzi, err_r = self.leggi_rinforzi(p)
         if err_r:
@@ -2701,6 +2909,13 @@ class App(tk.Tk):
                 vol_l -= dentro.mean() * np.pi * ((R_est + rf["anello"]) ** 2 - R_est ** 2) * rf["sp"] / 1e6
         self.volume.set(f"{vol_l:.2f}")
         self._ultimo_disegno = self._geometria(p, drivers, rinforzi)
+
+        # modi naturali: pannelli (sandwich, divisi dai rinforzi), aria interna, porta
+        self._ultimi_modi = calcola_modi(p, rinforzi, vol_l)
+        self.modi = {g: [f for f, _d in lista] for g, lista in self._ultimi_modi.items()}
+        for gruppo, lista in self._ultimi_modi.items():
+            self.risultati[gruppo].set(f"{lista[0][0]:.0f}" if lista else "—")
+        self.avvisi_crossover.set("\n".join(modi_vicini_ai_crossover(self._ultimi_modi, [p["fc1"], p["fc2"]])))
         if self.pannello_scelto:
             self.after_idle(self._disegna_pannello)
         if self.sezione and self.sezione[1] > self._ultimo_disegno["dim"][self.sezione[0]]:
@@ -2733,6 +2948,32 @@ class App(tk.Tk):
                          tuple(tuple(sorted((k, v) for k, v in rf.items() if k != "nome"))
                                for rf in geo["rinforzi"]))
         return geo
+
+    def _esporta_modi(self):
+        """Salva tutti i modi in un CSV leggibile da Excel (separatore ';', virgola decimale)."""
+        if not self._ultimi_modi:
+            Dialogo(self, "Esporta modi", "Nessun risultato da esportare: controlla i parametri.")
+            return
+        from tkinter import filedialog
+        percorso = filedialog.asksaveasfilename(
+            parent=self, defaultextension=".csv", filetypes=[("CSV", "*.csv")],
+            initialfile=f"modi_{self.nome_config or 'cassa'}.csv")
+        if not percorso:
+            return
+        import csv
+        p, _err = self.leggi_parametri()
+        righe = sorted(((f, g, d) for g, lista in self._ultimi_modi.items() for f, d in lista))
+        with open(percorso, "w", newline="", encoding="utf-8-sig") as fh:
+            w = csv.writer(fh, delimiter=";")
+            w.writerow(["Configurazione", self.nome_config or "senza nome"])
+            w.writerow(["Materiale", p["materiale"], "E [GPa]", str(p["E"]).replace(".", ","),
+                        "rho [kg/m3]", str(p["rho"]).replace(".", ","), "nu", str(p["nu"]).replace(".", ",")])
+            w.writerow(["Bordi", p["vincolo"], "Infill", p["tipo_infill"], "Spessore [mm]",
+                        str(p["spessore"]).replace(".", ","), "Guscio [mm]", str(p["guscio"]).replace(".", ",")])
+            w.writerow([])
+            w.writerow(["Gruppo", "Modo", "Frequenza [Hz]"])
+            for f, g, d in righe:
+                w.writerow([g, d, f"{f:.1f}".replace(".", ",")])
 
     def _ridisegna_spettro(self):
         if getattr(self, "_crossover", None):
