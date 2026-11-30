@@ -1000,14 +1000,24 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
     colori = (0.55 + 0.45 * np.abs(normali @ luce))[:, None] * colori
     poligoni, colori = taglia_poligoni(quad, colori, piani)
 
-    # facce di taglio (bordi delle pareti con perimetri e infill)
-    for i, piano in enumerate(piani):
-        rett, col = faccia_di_taglio(geo, piano, piani[:i] + piani[i + 1:])
-        poligoni += list(rett)
-        colori = np.concatenate([colori, col])
     if poligoni:
         pc = Poly3DCollection(poligoni, facecolors=colori, edgecolors=colori, linewidths=0.3)
         pc.set_zorder(1)
+        ax.add_collection3d(pc)
+
+    # facce di taglio (bordi delle pareti con perimetri e infill). Sono migliaia di
+    # rettangoli sottili che si toccano: vanno disegnati SENZA antialiasing, altrimenti
+    # le strisce più sottili di un pixel diventano semitrasparenti e il muro sembra vuoto.
+    # Una faccia rivolta verso chi guarda va sopra la cassa, una rivolta all'indietro sotto.
+    for i, piano in enumerate(piani):
+        rett, col = faccia_di_taglio(geo, piano, piani[:i] + piani[i + 1:])
+        if len(rett) == 0:
+            continue
+        k, _c, v = piano
+        verso_chi_guarda = -v * cam[k] > 1e-6
+        pc = Poly3DCollection(list(rett), facecolors=col, edgecolors="none",
+                              linewidths=0, antialiased=False)
+        pc.set_zorder(2 if verso_chi_guarda else 0)
         ax.add_collection3d(pc)
     if sezione:
         k, c, _v = sezione
