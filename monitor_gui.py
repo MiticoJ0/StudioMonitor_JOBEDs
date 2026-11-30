@@ -31,6 +31,8 @@ from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.ticker import FixedLocator, FuncFormatter, NullLocator
 from matplotlib.patches import FancyBboxPatch
+from matplotlib.path import Path as PercorsoMpl
+from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from PIL import Image, ImageDraw, ImageTk
 
@@ -99,18 +101,37 @@ DEFAULT = {
 # Valori di partenza indicativi: vanno sostituiti con quelli dei datasheet.
 TIPI_DRIVER = ["Tweeter", "Mid", "Woofer"]
 MAX_DRIVER = 4
-CAMPI_DRIVER = ["x", "y", "z", "foro", "flangia", "sp"]
+# Driver: centro (x, y, z), Ø foro, Ø flangia, spessore flangia e, se c'è,
+# camera chiusa cilindrica coassiale che attraversa la cassa da parte a parte
+# (Ø interno e spessore della parete). Valori indicativi: usare i datasheet.
+CAMPI_DRIVER = ["x", "y", "z", "foro", "flangia", "sp", "d_camera", "sp_camera"]
 DRIVER_DEFAULT = [
-    {"tipo": "Woofer",  "x": 100, "y": 0, "z": 95,  "foro": 145, "flangia": 175, "sp": 6},
-    {"tipo": "Mid",     "x": 100, "y": 0, "z": 235, "foro": 88,  "flangia": 100, "sp": 5},
-    {"tipo": "Tweeter", "x": 100, "y": 0, "z": 315, "foro": 48,  "flangia": 60,  "sp": 4},
-    {"tipo": "Tweeter", "x": 150, "y": 0, "z": 60,  "foro": 48,  "flangia": 60,  "sp": 4},
+    {"tipo": "Woofer",  "x": 100, "y": 0, "z": 95,  "foro": 145, "flangia": 175, "sp": 6,
+     "camera": False, "d_camera": 150, "sp_camera": 3},
+    {"tipo": "Mid",     "x": 100, "y": 0, "z": 235, "foro": 88,  "flangia": 100, "sp": 5,
+     "camera": True,  "d_camera": 92,  "sp_camera": 3},
+    {"tipo": "Tweeter", "x": 100, "y": 0, "z": 315, "foro": 48,  "flangia": 60,  "sp": 4,
+     "camera": False, "d_camera": 52,  "sp_camera": 2},
+    {"tipo": "Tweeter", "x": 150, "y": 0, "z": 60,  "foro": 48,  "flangia": 60,  "sp": 4,
+     "camera": False, "d_camera": 52,  "sp_camera": 2},
 ]
 N_DRIVER_DEFAULT = 3
 
 # facce della cassa: normale uscente e coordinate (u, v) sul piano della faccia
 NORMALI = {"fronte": (0, -1, 0), "retro": (0, 1, 0), "sx": (-1, 0, 0),
            "dx": (1, 0, 0), "sotto": (0, 0, -1), "sopra": (0, 0, 1)}
+# per ogni faccia: (asse perpendicolare, asse di u, asse di v)
+ASSI_FACCIA = {"fronte": (1, 0, 2), "retro": (1, 0, 2), "sx": (0, 1, 2),
+               "dx": (0, 1, 2), "sotto": (2, 0, 1), "sopra": (2, 0, 1)}
+NOMI_FACCE = {"fronte": "Pannello fronte", "retro": "Pannello retro", "sx": "Pannello sinistro",
+              "dx": "Pannello destro", "sotto": "Pannello sotto", "sopra": "Pannello sopra"}
+
+
+def valore_driver_default(d, k):
+    """Valore iniziale di un campo driver come testo ('1'/'0' per la camera)."""
+    if k == "camera":
+        return "1" if d[k] else "0"
+    return d[k] if k == "tipo" else f"{d[k]:g}"
 
 
 def faccia_driver(X, Y, Z, x, y, z):
@@ -298,7 +319,7 @@ class Campo(tk.Canvas):
 class Linguetta(tk.Canvas):
     """Linguetta cliccabile (come i fogli di Excel) che pende sotto un pannello."""
 
-    def __init__(self, genitore, testo, font, selezionata, comando, raggio=7):
+    def __init__(self, genitore, testo, font, selezionata, comando, raggio=7, tasto_destro=None):
         super().__init__(genitore, bg=NERO, highlightthickness=0, bd=0, cursor="hand2")
         misura = tkfont.Font(root=genitore, font=font)
         self.w = misura.measure(testo) + 26
@@ -309,6 +330,8 @@ class Linguetta(tk.Canvas):
         self.bind("<Enter>", lambda _e: self._hover(True))
         self.bind("<Leave>", lambda _e: self._hover(False))
         self.bind("<Button-1>", lambda _e: comando())
+        if tasto_destro:
+            self.bind("<Button-3>", tasto_destro)
         self._ridisegna()
 
     def _hover(self, valore):
@@ -326,6 +349,49 @@ class Linguetta(tk.Canvas):
         self.delete("all")
         self.create_image(0, 0, image=self._img, anchor="nw")
         self.create_text(self.w / 2, self.h / 2 - 1, text=self.testo, font=self.font, fill=testo)
+
+
+class Spunta(tk.Canvas):
+    """Casella di spunta dorata: la variabile vale "1" (spuntata) o "0"."""
+
+    def __init__(self, genitore, testo, variabile, font, lato=17):
+        super().__init__(genitore, bg=NERO, highlightthickness=0, bd=0, cursor="hand2")
+        misura = tkfont.Font(root=genitore, font=font)
+        self.lato, self.testo, self.font, self.var = lato, testo, font, variabile
+        self.w = lato + 8 + misura.measure(testo)
+        self.h = max(lato, misura.metrics("linespace")) + 4
+        self.configure(width=self.w, height=self.h)
+        self.sopra, self._img = False, None
+        self.bind("<Button-1>", lambda _e: self.var.set("0" if self.var.get() == "1" else "1"))
+        self.bind("<Enter>", lambda _e: self._hover(True))
+        self.bind("<Leave>", lambda _e: self._hover(False))
+        self._traccia = variabile.trace_add("write", lambda *_: self._ridisegna())
+        self.bind("<Destroy>", lambda _e: self._stacca())
+        self._ridisegna()
+
+    def _stacca(self):
+        try:
+            self.var.trace_remove("write", self._traccia)
+        except tk.TclError:
+            pass
+
+    def _hover(self, valore):
+        self.sopra = valore
+        self._ridisegna()
+
+    def _ridisegna(self):
+        if not self.winfo_exists():
+            return
+        attiva = self.var.get() == "1"
+        strati = ["#5e4b1e", ORO_CHIARO if (attiva or self.sopra) else ORO_MEDIO]
+        self._img = immagine_arrotondata(self.lato, self.lato, 4, strati, ORO_FONDO if attiva else NERO)
+        self.delete("all")
+        y = self.h / 2
+        self.create_image(0, y - self.lato / 2, image=self._img, anchor="nw")
+        if attiva:
+            self.create_text(self.lato / 2, y, text="✓", fill=ORO_CHIARO, font=(self.font[0], 10, "bold"))
+        self.create_text(self.lato + 8, y, text=self.testo, anchor="w", font=self.font,
+                         fill=ORO_CHIARO if self.sopra else ORO)
 
 
 class Pulsante(tk.Canvas):
@@ -347,8 +413,16 @@ class Pulsante(tk.Canvas):
         self.bind("<Leave>", lambda _e: self._hover(False))
         self.bind("<Button-1>", self._clic)
         if variabile is not None:
-            variabile.trace_add("write", lambda *_: self._ridisegna())
+            traccia = variabile.trace_add("write", lambda *_: self.winfo_exists() and self._ridisegna())
+            self.bind("<Destroy>", lambda _e: self._stacca(variabile, traccia))
         self._ridisegna()
+
+    @staticmethod
+    def _stacca(variabile, traccia):
+        try:
+            variabile.trace_remove("write", traccia)
+        except tk.TclError:
+            pass
 
     def imposta_testo(self, testo):
         self.testo = testo
@@ -522,12 +596,15 @@ def cerchio_su_faccia(faccia, u, v, r, scostamento, X, Y, Z, n=72):
     return np.column_stack([a, b, np.full(n, Z + scostamento)])
 
 
-def disegna_driver(ax, X, Y, Z, d, numero, cam):
-    """Flangia, foro/cono e parapolvere (o cupola) di un driver sulla sua faccia."""
+def disegna_driver(ax, X, Y, Z, d, numero, cam, stile=None):
+    """Flangia, foro/cono e parapolvere (o cupola) di un driver sulla sua faccia.
+    stile: None, "hover" o "sel" (evidenziato durante la scelta delle parti da
+    nascondere). Restituisce il contorno 3D della flangia, o None se non è visibile."""
     f, u, v, _U, _V, _dist = faccia_driver(X, Y, Z, d["x"], d["y"], d["z"])
     if np.dot(NORMALI[f], cam) <= 1e-3:       # faccia non visibile (o vista di taglio)
-        return
+        return None
     sp = d["sp"]
+    colore_flangia = {"hover": "#7d6528", "sel": ORO}.get(stile, "#2a2210")
 
     def disco(r, off, fc, ec, lw, z):
         pc = Poly3DCollection([cerchio_su_faccia(f, u, v, r, off, X, Y, Z)],
@@ -542,7 +619,7 @@ def disegna_driver(ax, X, Y, Z, d, numero, cam):
     R_fl, R_foro = d["flangia"] / 2, d["foro"] / 2
     if sp > 0:
         anello(R_fl, 0, ORO_SCURO, 0.8, 20)                  # base della flangia
-    disco(R_fl, sp, "#2a2210", ORO, 1.3, 21)                  # flangia
+    disco(R_fl, sp, colore_flangia, ORO, 1.3, 21)             # flangia
     if d["tipo"] == "Tweeter":
         disco(R_foro * 0.9, sp + 0.1, "#15120b", ORO_MEDIO, 0.9, 22)
         disco(R_foro * 0.5, sp + 0.2, "#c9a54e", ORO_CHIARO, 0.9, 23)   # cupola
@@ -556,6 +633,7 @@ def disegna_driver(ax, X, Y, Z, d, numero, cam):
     ax.text(p[0], p[1], p[2], str(numero), color=ORO_CHIARO, fontsize=8, fontweight="bold",
             zorder=30, ha="center", va="center",
             bbox=dict(boxstyle="circle,pad=0.25", fc=NERO, ec=ORO, lw=1))
+    return cerchio_su_faccia(f, u, v, R_fl, sp, X, Y, Z, n=48)
 
 
 def mesh_cassa_raccordata(X, Y, Z, r, n_arco=6, passo=22.0):
@@ -572,11 +650,13 @@ def mesh_cassa_raccordata(X, Y, Z, r, n_arco=6, passo=22.0):
         centro = np.linspace(r, L - r, max(2, int((L - 2 * r) / passo) + 1))
         return np.concatenate([fascia[:-1], centro, (L - fascia[::-1])[1:]])
 
-    quad, normali = [], []
+    nomi = {(0, 0): "sx", (0, 1): "dx", (1, 0): "fronte", (1, 1): "retro",
+            (2, 0): "sotto", (2, 1): "sopra"}
+    quad, etichette = [], []
     for asse in range(3):
         i, j = [q for q in range(3) if q != asse]
         U, V = np.meshgrid(coordinate(dim[i]), coordinate(dim[j]), indexing="ij")
-        for lato in (0.0, dim[asse]):
+        for k_lato, lato in enumerate((0.0, dim[asse])):
             q = np.zeros(U.shape + (3,))
             q[..., i], q[..., j], q[..., asse] = U, V, lato
             if r > 0:
@@ -587,40 +667,131 @@ def mesh_cassa_raccordata(X, Y, Z, r, n_arco=6, passo=22.0):
                 p = q
             qd = np.stack([p[:-1, :-1], p[1:, :-1], p[1:, 1:], p[:-1, 1:]], axis=2).reshape(-1, 4, 3)
             quad.append(qd)
-    quad = np.concatenate(quad)
+            etichette += [nomi[(asse, k_lato)]] * len(qd)
+    quad, etichette = np.concatenate(quad), np.array(etichette)
 
     n = np.cross(quad[:, 2] - quad[:, 0], quad[:, 3] - quad[:, 1])
     lung = np.linalg.norm(n, axis=1)
     validi = lung > 1e-9
-    quad, n = quad[validi], n[validi] / lung[validi, None]
+    quad, n, etichette = quad[validi], n[validi] / lung[validi, None], etichette[validi]
     verso = np.sign(np.einsum("ij,ij->i", n, quad.mean(axis=1) - dim / 2))
     n *= np.where(verso == 0, 1, verso)[:, None]
-    return quad, n
+    return quad, n, etichette
 
 
-def disegna_cassa(ax, X, Y, Z, drivers=(), raggio=0.0):
-    """Cassa X*Y*Z avorio con spigoli raccordati (raggio) e i driver sulle facce."""
+def griglia_in_quad(P):
+    """Griglia di punti (m, k, 3) -> quadrilateri (N, 4, 3)."""
+    return np.stack([P[:-1, :-1], P[1:, :-1], P[1:, 1:], P[:-1, 1:]], axis=2).reshape(-1, 4, 3)
+
+
+def mesh_cilindro(faccia, u, v, R_in, R_out, X, Y, Z, n=40, passo=25.0):
+    """Camera chiusa: tubo coassiale al driver che va dalla sua faccia a quella
+    opposta. Restituisce quadrilateri e normali (superficie esterna, interna e
+    le due corone alle estremità), più una nuvola di punti per la selezione."""
+    dim = np.array([X, Y, Z], dtype=float)
+    a, iu, iv = ASSI_FACCIA[faccia]
+    L = dim[a]
+    th = np.linspace(0, 2 * np.pi, n + 1)
+    s = np.linspace(0, L, max(2, int(L / passo) + 1))
+
+    def punti(R, TH, S):
+        P = np.zeros(TH.shape + (3,))
+        P[..., iu], P[..., iv], P[..., a] = u + R * np.cos(TH), v + R * np.sin(TH), S
+        return P
+
+    TH, S = np.meshgrid(th, s, indexing="ij")
+    quad, normali = [], []
+    for R, verso in ((R_out, 1.0), (R_in, -1.0)):           # pareti esterna e interna
+        q = griglia_in_quad(punti(R, TH, S))
+        ang = q[:, :, [iu, iv]].mean(axis=1) - [u, v]
+        nn = np.zeros((len(q), 3))
+        nn[:, iu], nn[:, iv] = ang[:, 0], ang[:, 1]
+        nn /= np.linalg.norm(nn, axis=1, keepdims=True)
+        quad.append(q); normali.append(verso * nn)
+    RR, TT = np.meshgrid([R_in, R_out], th, indexing="ij")   # corone alle estremità
+    for estremo, verso in ((0.0, -1.0), (L, 1.0)):
+        P = np.zeros(RR.shape + (3,))
+        P[..., iu], P[..., iv], P[..., a] = u + RR * np.cos(TT), v + RR * np.sin(TT), estremo
+        q = griglia_in_quad(P)
+        nn = np.zeros((len(q), 3)); nn[:, a] = verso
+        quad.append(q); normali.append(nn)
+    nuvola = punti(R_out, *np.meshgrid(np.linspace(0, 2 * np.pi, 36), s, indexing="ij")).reshape(-1, 3)
+    return np.concatenate(quad), np.concatenate(normali), nuvola
+
+
+def rettangolo_faccia(faccia, X, Y, Z):
+    """I 4 vertici della faccia del parallelepipedo (per la selezione col mouse)."""
+    dim = np.array([X, Y, Z], dtype=float)
+    a, iu, iv = ASSI_FACCIA[faccia]
+    vert = []
+    for cu, cv in ((0, 0), (1, 0), (1, 1), (0, 1)):
+        p = np.zeros(3)
+        p[a] = dim[a] if faccia in ("retro", "dx", "sopra") else 0.0
+        p[iu], p[iv] = cu * dim[iu], cv * dim[iv]
+        vert.append(p)
+    return np.array(vert)
+
+
+def disegna_cassa(ax, X, Y, Z, drivers=(), raggio=0.0, nascosti=frozenset(), evidenziati=None):
+    """Cassa X*Y*Z avorio con spigoli raccordati, camere chiuse e driver.
+    nascosti   : corpi da non disegnare, es. ("pannello", "fronte"), ("driver", 2), ("camera", 2)
+    evidenziati: {corpo: "hover" | "sel"} per la scelta delle parti da nascondere.
+    Restituisce i corpi visibili per la selezione col mouse:
+    lista di (corpo, punti 3D, "piano" | "nuvola", nome leggibile)."""
+    evidenziati = evidenziati or {}
     elev, azim = getattr(ax, "elev", 25), getattr(ax, "azim", -55)
     ax.clear()
     ax.computed_zorder = False
 
     e, a = np.radians(elev), np.radians(azim)
     cam = np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
+    selezionabili = []
 
-    # superficie della cassa con spigoli raccordati (un'unica collezione di
-    # quadrilateri: matplotlib li ordina da sola per profondità)
-    quad, normali = mesh_cassa_raccordata(X, Y, Z, raggio)
-    luce = np.array([-0.35, -0.75, 0.55])
-    luce /= np.linalg.norm(luce)
-    intensita = 0.55 + 0.45 * np.clip(normali @ luce, 0, 1)
-    avorio = np.array([0.94, 0.91, 0.85])
-    colori = intensita[:, None] * avorio
-    pc = Poly3DCollection(quad, facecolors=colori, edgecolors=colori, linewidths=0.8)
-    pc.set_zorder(1)
-    ax.add_collection3d(pc)
+    # pannelli e camere chiuse in un'unica collezione di quadrilateri:
+    # matplotlib li ordina per profondità, così le camere si vedono solo
+    # quando i pannelli davanti sono nascosti
+    quad, normali, etichette = mesh_cassa_raccordata(X, Y, Z, raggio)
+    tieni = np.array([("pannello", f) not in nascosti for f in etichette], dtype=bool)
+    Q, N = [quad[tieni]], [normali[tieni]]
+    colore_base = [np.tile([0.94, 0.91, 0.85], (tieni.sum(), 1))]
+    corpi_q = [[("pannello", f) for f in etichette[tieni]]]
+    for f in NORMALI:
+        if ("pannello", f) not in nascosti:
+            selezionabili.append((("pannello", f), rettangolo_faccia(f, X, Y, Z), "piano", NOMI_FACCE[f]))
 
     for numero, d in drivers:
-        disegna_driver(ax, X, Y, Z, d, numero, cam)
+        corpo = ("camera", numero)
+        if d.get("camera") and corpo not in nascosti:
+            R_in = d["d_camera"] / 2
+            q, nn, nuvola = mesh_cilindro(d["_faccia"], *d["_uv"], R_in, R_in + d["sp_camera"], X, Y, Z)
+            Q.append(q); N.append(nn)
+            colore_base.append(np.tile([0.85, 0.78, 0.62], (len(q), 1)))
+            corpi_q.append([corpo] * len(q))
+            selezionabili.append((corpo, nuvola, "nuvola", f"Camera chiusa {numero}"))
+
+    quad, normali = np.concatenate(Q), np.concatenate(N)
+    colori = np.concatenate(colore_base)
+    corpi_q = [c for gruppo in corpi_q for c in gruppo]
+    for corpo, stile in evidenziati.items():
+        maschera = np.array([c == corpo for c in corpi_q], dtype=bool).reshape(-1)
+        if maschera.any():
+            colori[maschera] = [0.98, 0.86, 0.50] if stile == "hover" else [0.83, 0.66, 0.20]
+    luce = np.array([-0.35, -0.75, 0.55])
+    luce /= np.linalg.norm(luce)
+    intensita = 0.55 + 0.45 * np.abs(normali @ luce)
+    colori = intensita[:, None] * colori
+    if len(quad):
+        pc = Poly3DCollection(quad, facecolors=colori, edgecolors=colori, linewidths=0.8)
+        pc.set_zorder(1)
+        ax.add_collection3d(pc)
+
+    for numero, d in drivers:
+        corpo = ("driver", numero)
+        if corpo in nascosti:
+            continue
+        contorno = disegna_driver(ax, X, Y, Z, d, numero, cam, evidenziati.get(corpo))
+        if contorno is not None:
+            selezionabili.append((corpo, contorno, "piano", f"Driver {numero} ({d['tipo']})"))
 
     ax.set_xlim(0, X); ax.set_ylim(0, Y); ax.set_zlim(0, Z)
     ax.set_box_aspect((X, Y, Z), zoom=0.8)
@@ -641,6 +812,27 @@ def disegna_cassa(ax, X, Y, Z, drivers=(), raggio=0.0):
             asse.set_label_text("")
     ax.set_proj_type("ortho")          # proiezione ortogonale, come nei CAD
     ax.view_init(elev=elev, azim=azim)
+    return selezionabili
+
+
+def inviluppo_convesso(P):
+    """Inviluppo convesso 2D (algoritmo della catena monotona)."""
+    P = np.unique(np.round(P, 3), axis=0)
+    if len(P) < 3:
+        return P
+    P = P[np.lexsort((P[:, 1], P[:, 0]))]
+
+    def catena(punti):
+        h = []
+        for p in punti:
+            while len(h) >= 2 and ((h[-1][0] - h[-2][0]) * (p[1] - h[-2][1]) -
+                                   (h[-1][1] - h[-2][1]) * (p[0] - h[-2][0])) <= 0:
+                h.pop()
+            h.append(p)
+        return h
+
+    basso, alto = catena(P), catena(P[::-1])
+    return np.array(basso[:-1] + alto[:-1])
 
 
 def disegna_spettro(ax, fc1, fc2, modi):
@@ -712,8 +904,8 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Monitor FDM – Previsione modi e STL")
-        self.geometry("1400x820")
-        self.minsize(1320, 780)
+        self.geometry("1400x880")
+        self.minsize(1320, 840)
         self.configure(bg=NERO)
 
         ft = primo_font_disponibile(self, FONT_TITOLI)
@@ -737,13 +929,21 @@ class App(tk.Tk):
         self.n_driver = tk.IntVar(value=N_DRIVER_DEFAULT)
         self.driver_vars = []
         for d in DRIVER_DEFAULT[:MAX_DRIVER]:
-            dv = {"tipo": tk.StringVar(value=d["tipo"])}
-            dv.update({k: tk.StringVar(value=f"{d[k]:g}") for k in CAMPI_DRIVER})
+            dv = {k: tk.StringVar(value=valore_driver_default(d, k))
+                  for k in ["tipo", "camera"] + CAMPI_DRIVER}
             self.driver_vars.append(dv)
         self.driver_corrente = 0
 
         self.nome_config = None
         self._istantanea = self.configurazione()
+
+        # parti nascoste nella vista 3D e modalità "nascondi"
+        self.nascosti, self.selezionati = set(), set()
+        self.modo_nascondi = tk.StringVar(value="")
+        self._sotto_cursore = None
+        self._selezionabili = []
+        self._ultimo_disegno = None
+        self._pressione = None
 
         self._costruisci()
         self._aggiornamento_pendente = None
@@ -751,6 +951,7 @@ class App(tk.Tk):
         for dv in self.driver_vars:
             variabili += list(dv.values())
             dv["tipo"].trace_add("write", lambda *_: self.after_idle(self._ricostruisci_linguette))
+            dv["camera"].trace_add("write", lambda *_: self.after_idle(self._aggiorna_campi_camera))
         for var in variabili:
             var.trace_add("write", lambda *_: self._programma_aggiornamento())
         self.aggiorna()
@@ -840,7 +1041,7 @@ class App(tk.Tk):
             "materiale": "PETG",
             "tipo_infill": TIPI_INFILL[0],
             "n_driver": N_DRIVER_DEFAULT,
-            "driver": [{"tipo": d["tipo"], **{k: f"{d[k]:g}" for k in CAMPI_DRIVER}}
+            "driver": [{k: valore_driver_default(d, k) for k in ["tipo", "camera"] + CAMPI_DRIVER}
                        for d in DRIVER_DEFAULT[:MAX_DRIVER]],
         }
 
@@ -968,6 +1169,112 @@ class App(tk.Tk):
         self.ax3d.view_init(elev=elev, azim=azim)
         self.aggiorna()
 
+    # --------------------------------------------- mostra / nascondi parti
+    def _attiva_nascondi(self):
+        if getattr(self, "_nascondi_era_attivo", False):      # secondo clic: annulla
+            self._esci_nascondi()
+            return
+        self._nascondi_era_attivo = True
+        self.modo_nascondi.set("attivo")
+        self.selezionati.clear()
+        self.canvas3d.get_tk_widget().configure(cursor="crosshair")
+        self._mostra_suggerimento()
+
+    def _esci_nascondi(self):
+        self._nascondi_era_attivo = False
+        self.modo_nascondi.set("")
+        self.selezionati.clear()
+        self._sotto_cursore = None
+        self.canvas3d.get_tk_widget().configure(cursor="")
+        self.suggerimento.place_forget()
+        self._ridisegna_3d()
+
+    def _conferma_nascondi(self, _e=None):
+        if not self.modo_nascondi.get():
+            return
+        self.nascosti |= self.selezionati
+        self._esci_nascondi()
+
+    def _mostra_tutto(self):
+        self.nascosti.clear()
+        self._esci_nascondi()
+
+    def _mostra_suggerimento(self):
+        riga = f"Sotto il cursore: {self._sotto_cursore[1]}" if self._sotto_cursore else "Passa sopra una parte"
+        self.suggerimento.configure(
+            text=f"{riga}\nClic = seleziona ({len(self.selezionati)})   ◆   INVIO = nascondi   ◆   ESC = annulla")
+        self.suggerimento.place(x=12, y=48)
+
+    def _corpo_sotto(self, x, y):
+        """Corpo visibile più vicino all'osservatore nel punto (x, y) dello schermo."""
+        ax = self.ax3d
+        e, a = np.radians(ax.elev), np.radians(ax.azim)
+        cam = np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
+        M = ax.get_proj()
+        migliore = None
+        for corpo, P, tipo, nome in self._selezionabili:
+            xs, ys, _ = proj3d.proj_transform(P[:, 0], P[:, 1], P[:, 2], M)
+            S = ax.transData.transform(np.column_stack([xs, ys]))
+            profondita = P @ cam                       # più grande = più vicino
+            if tipo == "piano":
+                if not PercorsoMpl(S).contains_point((x, y)):
+                    continue
+                # su un piano la profondità varia linearmente sullo schermo
+                A = np.column_stack([S, np.ones(len(S))])
+                coeff = np.linalg.lstsq(A, profondita, rcond=None)[0]
+                valore = coeff @ [x, y, 1.0]
+            else:
+                if not PercorsoMpl(inviluppo_convesso(S)).contains_point((x, y)):
+                    continue
+                d2 = ((S - [x, y]) ** 2).sum(axis=1)
+                vicini = d2 < max(64.0, d2.min() + 1)
+                valore = profondita[vicini].max()
+            if corpo[0] == "driver":
+                valore += 0.05                         # il driver sta sopra al suo pannello
+            if migliore is None or valore > migliore[0]:
+                migliore = (valore, corpo, nome)
+        return (migliore[1], migliore[2]) if migliore else None
+
+    def _mouse_premuto(self, evento):
+        self._pressione = (evento.x, evento.y)
+
+    def _mouse_rilasciato(self, evento):
+        clic = (self._pressione is not None and
+                np.hypot(evento.x - self._pressione[0], evento.y - self._pressione[1]) < 4)
+        self._pressione = None
+        if self.modo_nascondi.get() and clic:
+            trovato = self._corpo_sotto(evento.x, evento.y)
+            if trovato:
+                self.selezionati ^= {trovato[0]}
+                self._mostra_suggerimento()
+                self._ridisegna_3d()
+        elif not clic:
+            self._ridisegna_3d()                       # fine rotazione: riordina le facce
+
+    def _mouse_mosso(self, evento):
+        if evento.button:                              # rotazione in corso
+            self.cubo.disegna(self.ax3d.elev, self.ax3d.azim)
+            return
+        if not self.modo_nascondi.get():
+            return
+        trovato = self._corpo_sotto(evento.x, evento.y)
+        if trovato != self._sotto_cursore:
+            self._sotto_cursore = trovato
+            self._mostra_suggerimento()
+            self._ridisegna_3d()
+
+    def _ridisegna_3d(self):
+        if self._ultimo_disegno is None:
+            return
+        X, Y, Z, drivers, raggio = self._ultimo_disegno
+        evidenziati = {c: "sel" for c in self.selezionati}
+        if self._sotto_cursore and self._sotto_cursore[0] not in self.selezionati:
+            evidenziati[self._sotto_cursore[0]] = "hover"
+        self._selezionabili = disegna_cassa(self.ax3d, X, Y, Z, drivers, raggio,
+                                            frozenset(self.nascosti), evidenziati)
+        self.canvas3d.draw_idle()
+        self.cubo.disegna(self.ax3d.elev, self.ax3d.azim)
+
     def _colonna_sinistra(self, f):
         f.rowconfigure(0, weight=1)
         f.columnconfigure(0, weight=1)
@@ -982,12 +1289,22 @@ class App(tk.Tk):
         w = self.canvas3d.get_tk_widget()
         w.configure(bg=NERO, highlightthickness=0)
         w.pack(fill="both", expand=True)
-        self.canvas3d.mpl_connect("button_release_event", lambda _e: self.aggiorna())
-        # il cubo segue la rotazione mentre si trascina con il mouse
-        self.canvas3d.mpl_connect("motion_notify_event", lambda e: e.button and
-                                  self.cubo.disegna(self.ax3d.elev, self.ax3d.azim))
+        self.canvas3d.mpl_connect("button_press_event", self._mouse_premuto)
+        self.canvas3d.mpl_connect("button_release_event", self._mouse_rilasciato)
+        self.canvas3d.mpl_connect("motion_notify_event", self._mouse_mosso)
         self.cubo = CuboVista(interno, self.f_titolo, self._imposta_vista)
         self.cubo.place(relx=1.0, x=-10, y=10, anchor="ne")
+
+        # MOSTRA / NASCONDI in alto a sinistra, suggerimento in basso
+        comandi = self._frame(interno)
+        comandi.place(x=10, y=10)
+        Pulsante(comandi, "MOSTRA", self.f_piccolo, 86, comando=self._mostra_tutto).pack(side="left")
+        Pulsante(comandi, "NASCONDI", self.f_piccolo, 86, variabile=self.modo_nascondi,
+                 valore="attivo", comando=self._attiva_nascondi).pack(side="left", padx=(6, 0))
+        self.suggerimento = tk.Label(interno, bg=NERO, fg=ORO_CHIARO, font=self.f_numero, justify="left")
+        self.bind("<Return>", self._conferma_nascondi)
+        self.bind("<KP_Enter>", self._conferma_nascondi)
+        self.bind("<Escape>", lambda _e: self._esci_nascondi())
 
         sotto = self._frame(f)
         sotto.grid(row=1, column=0, sticky="ew", pady=(14, 0))
@@ -1048,7 +1365,7 @@ class App(tk.Tk):
 
         # intestazione: titolo + numero di driver (− n +)
         testa = self._frame(f)
-        testa.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        testa.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         self._etichetta(testa, "DRIVER", font=self.f_titolo).pack(side="left")
         Pulsante(testa, "+", self.f_pulsante, 30, comando=lambda: self._cambia_numero_driver(+1),
                  stato="normal" if self.n_driver.get() < MAX_DRIVER else "disabled").pack(side="right")
@@ -1058,29 +1375,57 @@ class App(tk.Tk):
                  stato="normal" if self.n_driver.get() > 1 else "disabled").pack(side="right")
         self._etichetta(testa, "N°").pack(side="right", padx=(0, 6))
 
-        self._etichetta(f, "Tipo").grid(row=1, column=0, sticky="w", pady=3)
+        self._etichetta(f, "Centro").grid(row=1, column=0, sticky="w", pady=2)
         riga = self._frame(f)
         riga.grid(row=1, column=1, sticky="w")
-        for t in TIPI_DRIVER:
-            Pulsante(riga, t, self.f_piccolo, 66, variabile=dv["tipo"], valore=t).pack(side="left", padx=(0, 4))
-
-        self._etichetta(f, "Centro").grid(row=2, column=0, sticky="w", pady=3)
-        riga = self._frame(f)
-        riga.grid(row=2, column=1, sticky="w")
         for i, k in enumerate(["x", "y", "z"]):
             self._etichetta(riga, k).pack(side="left", padx=(0 if i == 0 else 6, 3))
             Campo(riga, dv[k], 4, self.f_numero).pack(side="left")
 
-        for r, (k, nome) in enumerate([("foro", "Ø foro"), ("flangia", "Ø flangia"),
-                                       ("sp", "Sp. flangia")], start=3):
-            self._etichetta(f, nome).grid(row=r, column=0, sticky="w", pady=3)
+        def riga_misura(r, k, nome):
+            self._etichetta(f, nome).grid(row=r, column=0, sticky="w", pady=2)
             riga = self._frame(f)
             riga.grid(row=r, column=1, sticky="w")
-            Campo(riga, dv[k], 5, self.f_numero).pack(side="left")
+            campo = Campo(riga, dv[k], 5, self.f_numero)
+            campo.pack(side="left")
             self._etichetta(riga, "mm").pack(side="left", padx=(6, 0))
-        f.columnconfigure(0, minsize=90)
+            return campo
+
+        riga_misura(2, "foro", "Ø foro")
+        riga_misura(3, "flangia", "Ø flangia")
+        riga_misura(4, "sp", "Sp. flangia")
+
+        # camera chiusa: cilindro coassiale da parte a parte della cassa
+        Spunta(f, "Camera chiusa", dv["camera"], self.f_etichetta).grid(
+            row=5, column=0, columnspan=2, sticky="w", pady=(6, 2))
+        self._etichetta(f, "Ø / sp.").grid(row=6, column=0, sticky="w", pady=2)
+        riga = self._frame(f)
+        riga.grid(row=6, column=1, sticky="w")
+        self._campi_camera = [Campo(riga, dv["d_camera"], 4, self.f_numero),
+                              Campo(riga, dv["sp_camera"], 3, self.f_numero)]
+        self._campi_camera[0].pack(side="left")
+        self._etichetta(riga, "/").pack(side="left", padx=4)
+        self._campi_camera[1].pack(side="left")
+        self._etichetta(riga, "mm").pack(side="left", padx=(6, 0))
+        self._aggiorna_campi_camera()
+        f.columnconfigure(0, minsize=100)
 
         self._ricostruisci_linguette()
+
+    def _aggiorna_campi_camera(self):
+        attiva = self.driver_vars[self.driver_corrente]["camera"].get() == "1"
+        for campo in getattr(self, "_campi_camera", []):
+            if campo.winfo_exists():
+                campo.imposta_attivo(attiva)
+
+    def _menu_tipo(self, evento, i):
+        """Tasto destro su una linguetta: cambia il tipo del driver."""
+        menu = tk.Menu(self, tearoff=0, bg=NERO, fg=ORO, activebackground=ORO_FONDO,
+                       activeforeground=ORO_CHIARO, selectcolor=ORO_CHIARO,
+                       font=self.f_etichetta, bd=0, relief="flat")
+        for t in TIPI_DRIVER:
+            menu.add_radiobutton(label=t, value=t, variable=self.driver_vars[i]["tipo"])
+        menu.tk_popup(evento.x_root, evento.y_root)
 
     def _ricostruisci_linguette(self):
         for w in self.barra_linguette.winfo_children():
@@ -1088,19 +1433,23 @@ class App(tk.Tk):
         for i in range(self.n_driver.get()):
             testo = f"{i + 1} · {self.driver_vars[i]['tipo'].get()}"
             Linguetta(self.barra_linguette, testo, self.f_piccolo, i == self.driver_corrente,
-                      lambda i=i: self._seleziona_driver(i)).pack(side="left", padx=(0, 2))
+                      lambda i=i: self._seleziona_driver(i),
+                      tasto_destro=lambda e, i=i: self._menu_tipo(e, i)).pack(side="left", padx=(0, 2))
 
-    def leggi_driver(self, X, Y, Z, raccordo=0.0):
+    def leggi_driver(self, X, Y, Z, raccordo=0.0, spessore=0.0):
         """Driver attivi come numeri + lista di errori e avvisi."""
         drivers, err, avvisi = [], [], []
         for i in range(self.n_driver.get()):
             dv = self.driver_vars[i]
+            d = {"tipo": dv["tipo"].get(), "camera": dv["camera"].get() == "1"}
             try:
-                d = {k: leggi_numero(dv[k].get()) for k in CAMPI_DRIVER}
+                for k in CAMPI_DRIVER:
+                    if k in ("d_camera", "sp_camera") and not d["camera"]:
+                        continue                       # camera spenta: campi ignorati
+                    d[k] = leggi_numero(dv[k].get())
             except ValueError:
                 err.append(f"driver {i + 1}: valore non valido")
                 continue
-            d["tipo"] = dv["tipo"].get()
             if d["foro"] <= 0 or d["flangia"] <= d["foro"] or d["sp"] < 0:
                 err.append(f"driver {i + 1}: serve 0 < Ø foro < Ø flangia e spessore ≥ 0")
                 continue
@@ -1114,6 +1463,16 @@ class App(tk.Tk):
                 avvisi.append(f"driver {i + 1}: flangia fuori dal pannello")
             elif u - R_fl < rc or u + R_fl > U - rc or v - R_fl < rc or v + R_fl > V - rc:
                 avvisi.append(f"driver {i + 1}: flangia sopra il raccordo dei bordi")
+            if d["camera"]:
+                if d["d_camera"] <= 0 or d["sp_camera"] <= 0:
+                    err.append(f"driver {i + 1}: Ø e spessore della camera devono essere > 0")
+                    continue
+                if d["d_camera"] < d["foro"]:
+                    avvisi.append(f"driver {i + 1}: camera più stretta del foro")
+                R_est = d["d_camera"] / 2 + d["sp_camera"]
+                if u - R_est < spessore or u + R_est > U - spessore or \
+                        v - R_est < spessore or v + R_est > V - spessore:
+                    avvisi.append(f"driver {i + 1}: la camera esce dalle pareti")
             d["_faccia"], d["_uv"] = f, (u, v)
             drivers.append((i + 1, d))
         # flange che si sovrappongono sulla stessa faccia
@@ -1222,12 +1581,19 @@ class App(tk.Tk):
             self.stato.set("  ◆  ".join(err))
             return
 
-        drivers, err_d, avvisi = self.leggi_driver(p["X"], p["Y"], p["Z"], p["raccordo"])
+        drivers, err_d, avvisi = self.leggi_driver(p["X"], p["Y"], p["Z"], p["raccordo"], p["spessore"])
         self.etichetta_stato.config(fg=ROSSO_ERR if err_d else "#e0a050")
         self.stato.set("  ◆  ".join(err_d + avvisi))
 
         t = p["spessore"]
         vol_l = (p["X"] - 2 * t) * (p["Y"] - 2 * t) * (p["Z"] - 2 * t) / 1e6
+        # le camere chiuse occupano volume interno (Ø esterno × lunghezza interna)
+        dim = (p["X"], p["Y"], p["Z"])
+        for _n, d in drivers:
+            if d["camera"]:
+                R_est = d["d_camera"] / 2 + d["sp_camera"]
+                L_int = dim[ASSI_FACCIA[d["_faccia"]][0]] - 2 * t
+                vol_l -= np.pi * R_est ** 2 * max(L_int, 0) / 1e6
         self.volume.set(f"{vol_l:.2f}")
 
         # PUNTO DI AGGANCIO 1: qui verrà chiamato il calcolo dei modi dei pannelli,
@@ -1235,9 +1601,8 @@ class App(tk.Tk):
         for gruppo, freq in self.modi.items():
             self.risultati[gruppo].set(f"{freq[0]:.0f}" if freq else "—")
 
-        disegna_cassa(self.ax3d, p["X"], p["Y"], p["Z"], drivers, p["raccordo"])
-        self.canvas3d.draw_idle()
-        self.cubo.disegna(self.ax3d.elev, self.ax3d.azim)
+        self._ultimo_disegno = (p["X"], p["Y"], p["Z"], drivers, p["raccordo"])
+        self._ridisegna_3d()
         self._crossover = (p["fc1"], p["fc2"])
         self._ridisegna_spettro()
 
