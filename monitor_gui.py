@@ -112,16 +112,16 @@ MAX_DRIVER = 4
 # Driver: centro (x, y, z), Ø foro, Ø flangia, spessore flangia e, se c'è,
 # camera chiusa cilindrica coassiale che attraversa la cassa da parte a parte
 # (Ø interno e spessore della parete). Valori indicativi: usare i datasheet.
-CAMPI_DRIVER = ["x", "y", "z", "foro", "flangia", "sp", "d_camera", "sp_camera"]
+CAMPI_DRIVER = ["x", "y", "z", "foro", "flangia", "sp", "d_camera", "sp_camera", "massa"]
 DRIVER_DEFAULT = [
     {"tipo": "Woofer",  "x": 100, "y": 0, "z": 95,  "foro": 145, "flangia": 175, "sp": 6,
-     "camera": False, "d_camera": 150, "sp_camera": 3},
+     "camera": False, "d_camera": 150, "sp_camera": 3, "massa": 0},
     {"tipo": "Mid",     "x": 100, "y": 0, "z": 235, "foro": 88,  "flangia": 100, "sp": 5,
-     "camera": True,  "d_camera": 92,  "sp_camera": 3},
+     "camera": True,  "d_camera": 92,  "sp_camera": 3, "massa": 0},
     {"tipo": "Tweeter", "x": 100, "y": 0, "z": 315, "foro": 48,  "flangia": 60,  "sp": 4,
-     "camera": False, "d_camera": 52,  "sp_camera": 2},
+     "camera": False, "d_camera": 52,  "sp_camera": 2, "massa": 0},
     {"tipo": "Tweeter", "x": 150, "y": 0, "z": 60,  "foro": 48,  "flangia": 60,  "sp": 4,
-     "camera": False, "d_camera": 52,  "sp_camera": 2},
+     "camera": False, "d_camera": 52,  "sp_camera": 2, "massa": 0},
 ]
 N_DRIVER_DEFAULT = 3
 
@@ -1462,29 +1462,41 @@ def forma_1d(L, m, vincolo, x):
     return f, d1, d2
 
 
-def fattore_fori(a, b, fori, m, n, nu, vincolo, N=90):
-    """Correzione di Rayleigh della frequenza per i fori nella piastra.
-    Con la forma modale w = X(x)·Y(y) si calcolano energia di deformazione
-        U = ∫ [(w_xx + w_yy)² - 2(1-ν)(w_xx w_yy - w_xy²)] dA
-    ed energia cinetica T = ∫ w² dA, sulla piastra piena e su quella forata
-    (i fori tolgono sia rigidezza sia massa). Il rapporto delle frequenze è
-        f_forata / f_piena = √[(U_forata / U_piena) / (T_forata / T_piena)].
-    fori: lista di (x, y, raggio) in m nelle coordinate del campo."""
+def fattore_fori(a, b, fori, m, n, nu, vincolo, ms, N=90):
+    """Correzione di Rayleigh della frequenza per fori e masse dei driver.
+    Con la forma modale w = X(x)·Y(y):
+        U = D ∫ [(w_xx + w_yy)² - 2(1-ν)(w_xx w_yy - w_xy²)] dA    (energia di deformazione)
+        T = m'' ∫ w² dA + Σ M_i ⟨w²⟩_flangia,i                      (energia cinetica)
+    I fori tolgono rigidezza e massa della piastra; la massa M_i di ogni driver
+    è distribuita sulla corona della flangia (tra foro e Ø flangia), dove il
+    driver appoggia sul pannello. Il rapporto delle frequenze è
+        f / f_piena = √[(U / U_piena) / (T / T_piena)].
+    fori: lista di (x, y, raggio foro, raggio flangia, massa) in m e kg,
+    nelle coordinate del campo; ms = massa per unità di superficie [kg/m²]."""
     x = (np.arange(N) + 0.5) * a / N
     y = (np.arange(N) + 0.5) * b / N
+    dA = a * b / N ** 2
     X, X1, X2 = forma_1d(a, m, vincolo, x)
     Y, Y1, Y2 = forma_1d(b, n, vincolo, y)
     wxx, wyy, wxy = np.outer(Y, X2), np.outer(Y2, X), np.outer(Y1, X1)
-    w = np.outer(Y, X)
+    w2 = np.outer(Y, X) ** 2
     energia = (wxx + wyy) ** 2 - 2 * (1 - nu) * (wxx * wyy - wxy ** 2)
-    cinetica = w ** 2
-    pieno = np.ones_like(w, dtype=bool)
-    for xc, yc, r in fori:
-        pieno &= (x[None, :] - xc) ** 2 + (y[:, None] - yc) ** 2 > r * r
-    if pieno.all():
+    pieno = np.ones_like(w2, dtype=bool)
+    massa_driver = 0.0
+    for xc, yc, r, r_fl, M in fori:
+        d2 = (x[None, :] - xc) ** 2 + (y[:, None] - yc) ** 2
+        pieno &= d2 > r * r
+        if M > 0:
+            corona = (d2 > r * r) & (d2 <= r_fl * r_fl)
+            if corona.any():
+                massa_driver += M * w2[corona].mean()
+            else:                                   # corona più piccola della griglia: punto più vicino
+                massa_driver += M * w2.flat[np.argmin(d2)]
+    if pieno.all() and massa_driver == 0:
         return 1.0
     U = energia[pieno].sum() / energia.sum()
-    T = cinetica[pieno].sum() / cinetica.sum()
+    T_piena = ms * w2.sum() * dA
+    T = (ms * w2[pieno].sum() * dA + massa_driver) / T_piena
     return float(np.sqrt(U / T)) if T > 0 else 1.0
 
 
@@ -1539,8 +1551,8 @@ def calcola_modi(p, rinforzi, volume_l, drivers=()):
                    "fronte": "Fronte", "retro": "Retro"}
     risultato = {}
     for nome, ((ia, ib), facce) in gruppi.items():
-        fori_per_faccia = {f: [(d["_uv"][0], d["_uv"][1], d["foro"] / 2) for d in drivers if d["_faccia"] == f]
-                           for f in facce}
+        fori_per_faccia = {f: [(d["_uv"][0], d["_uv"][1], d["foro"] / 2, d["flangia"] / 2, d.get("massa", 0.0))
+                               for d in drivers if d["_faccia"] == f] for f in facce}
         da_calcolare = [(nomi_faccia[f], fori_per_faccia[f]) for f in facce if fori_per_faccia[f]]
         if len(da_calcolare) < 2:                          # almeno una faccia senza fori
             senza = [f for f in facce if not fori_per_faccia[f]]
@@ -1554,11 +1566,14 @@ def calcola_modi(p, rinforzi, volume_l, drivers=()):
             for i, (a0, a) in enumerate(campi_a):
                 for j, (b0, b) in enumerate(campi_b):
                     campo = f" campo {i + 1}·{j + 1}" if multipli else ""
-                    fori_campo = [((u - a0) / 1000, (v - b0) / 1000, r / 1000) for u, v, r in fori]
+                    fori_campo = [((u - a0) / 1000, (v - b0) / 1000, r / 1000, rf / 1000, M)
+                                  for u, v, r, rf, M in fori]
                     for f, m, n in modi_piastra(a, b, D, ms, p["nu"], p["vincolo"]):
                         if fori_campo:
-                            f *= fattore_fori(a, b, fori_campo, m, n, p["nu"], p["vincolo"])
-                        foro = " con fori" if fori_campo else ""
+                            f *= fattore_fori(a, b, fori_campo, m, n, p["nu"], p["vincolo"], ms)
+                        foro = ""
+                        if fori_campo:
+                            foro = " con fori e driver" if any(M > 0 for *_r, M in fori_campo) else " con fori"
                         modi.append((f, f"{etichetta_faccia}{campo}{foro} ({m},{n}) {a * 1000:.0f}×{b * 1000:.0f} mm"))
         risultato[nome] = sorted(modi)
     Lx, Ly, Lz = [(L - 2 * t) / 1000 for L in dim]
@@ -2701,7 +2716,13 @@ class App(tk.Tk):
 
         riga_misura(2, "foro", "Ø foro")
         riga_misura(3, "flangia", "Ø flangia")
-        riga_misura(4, "sp", "Sp. flangia")
+        self._etichetta(f, "Sp. / massa").grid(row=4, column=0, sticky="w", pady=2)
+        riga = self._frame(f)
+        riga.grid(row=4, column=1, sticky="w")
+        Campo(riga, dv["sp"], 3, self.f_numero).pack(side="left")
+        self._etichetta(riga, "mm", font=self.f_piccolo).pack(side="left", padx=(3, 8))
+        Campo(riga, dv["massa"], 4, self.f_numero).pack(side="left")
+        self._etichetta(riga, "kg", font=self.f_piccolo).pack(side="left", padx=(3, 0))
 
         # camera chiusa: cilindro coassiale da parte a parte della cassa
         Spunta(f, "Camera chiusa", dv["camera"], self.f_etichetta).grid(
@@ -2757,6 +2778,9 @@ class App(tk.Tk):
                     d[k] = leggi_numero(dv[k].get())
             except ValueError:
                 err.append(f"driver {i + 1}: valore non valido")
+                continue
+            if d["massa"] < 0:
+                err.append(f"driver {i + 1}: la massa non può essere negativa")
                 continue
             if d["foro"] <= 0 or d["flangia"] <= d["foro"] or d["sp"] < 0:
                 err.append(f"driver {i + 1}: serve 0 < Ø foro < Ø flangia e spessore ≥ 0")
