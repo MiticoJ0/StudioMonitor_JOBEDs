@@ -838,24 +838,14 @@ def rettangoli_da_maschera(M, h, asse, c, ia, ib):
 
 
 _CACHE_TAGLI = {}
+ARIA, PIENO, INFILL, VUOTO = 0, 1, 2, 3       # classi di un punto del materiale
 
 
-def faccia_di_taglio(geo, piano, altri_piani):
-    """Rettangoli e colori della faccia di taglio sul piano (asse, c, verso):
-    perimetri pieni (guscio), infill, pareti delle camere; vuoto dove c'è aria."""
-    chiave = (geo["chiave"], tuple(np.round(piano, 2)), tuple(tuple(np.round(p, 2)) for p in altri_piani))
-    if chiave in _CACHE_TAGLI:
-        return _CACHE_TAGLI[chiave]
+def classifica_punti(geo, P):
+    """Per ogni punto P (..., 3) dice cosa c'è nel pezzo stampato:
+    ARIA (fuori dalle pareti, fori), PIENO (perimetri/guscio, pareti delle camere),
+    INFILL (materiale dell'infill), VUOTO (celle vuote dell'infill)."""
     dim, t, r, g = geo["dim"], geo["t"], geo["r"], geo["guscio"]
-    asse, c, _verso = piano
-    ia, ib = [q for q in range(3) if q != asse]
-    La, Lb = dim[ia], dim[ib]
-    h = max(0.2, np.sqrt(La * Lb / 1.2e6))                 # risoluzione (mm per cella)
-    A = (np.arange(int(np.ceil(La / h))) + 0.5) * h
-    B = (np.arange(int(np.ceil(Lb / h))) + 0.5) * h
-    P = np.zeros((len(B), len(A), 3))
-    P[..., asse], P[..., ia], P[..., ib] = c, A[None, :], B[:, None]
-
     sd_est = sdf_scatola(P, np.zeros(3), dim, r)
     sd_int = sdf_scatola(P, np.full(3, t), dim - t, max(r - t, 0.0))
     parete = (sd_est < 0) & (sd_int > 0)
@@ -874,19 +864,44 @@ def faccia_di_taglio(geo, piano, altri_piani):
         if d.get("camera"):
             R_in = d["d_camera"] / 2
             camere |= (rad >= R_in) & (rad <= R_in + d["sp_camera"]) & (prof >= t) & (prof <= dim[a_n] - t)
-    pieno &= parete
-    nucleo = parete & ~pieno
-    if geo["stampabile"]:
-        infill = np.zeros_like(nucleo)
-        infill[nucleo] = materiale_infill(P[nucleo], geo["tipo_infill"], geo["infill"] / 100, geo["linea"])
+    classi = np.full(parete.shape, ARIA, dtype=np.int8)
+    if not geo["stampabile"]:                               # legno: parete piena
+        classi[parete] = PIENO
     else:
-        pieno, infill = parete, np.zeros_like(parete)             # legno: parete piena
-    tieni = np.ones_like(parete)
+        pieno &= parete
+        nucleo = parete & ~pieno
+        materiale = np.zeros_like(nucleo)
+        materiale[nucleo] = materiale_infill(P[nucleo], geo["tipo_infill"], geo["infill"] / 100, geo["linea"])
+        classi[nucleo] = VUOTO
+        classi[materiale] = INFILL
+        classi[pieno] = PIENO
+    classi[camere] = PIENO
+    return classi
+
+
+def faccia_di_taglio(geo, piano, altri_piani):
+    """Rettangoli e colori della faccia di taglio sul piano (asse, c, verso):
+    perimetri pieni (guscio), infill, pareti delle camere; vuoto dove c'è aria."""
+    chiave = (geo["chiave"], tuple(np.round(piano, 2)), tuple(tuple(np.round(p, 2)) for p in altri_piani))
+    if chiave in _CACHE_TAGLI:
+        return _CACHE_TAGLI[chiave]
+    dim, t, r, g = geo["dim"], geo["t"], geo["r"], geo["guscio"]
+    asse, c, _verso = piano
+    ia, ib = [q for q in range(3) if q != asse]
+    La, Lb = dim[ia], dim[ib]
+    h = max(0.2, np.sqrt(La * Lb / 1.2e6))                 # risoluzione (mm per cella)
+    A = (np.arange(int(np.ceil(La / h))) + 0.5) * h
+    B = (np.arange(int(np.ceil(Lb / h))) + 0.5) * h
+    P = np.zeros((len(B), len(A), 3))
+    P[..., asse], P[..., ia], P[..., ib] = c, A[None, :], B[:, None]
+
+    classi = classifica_punti(geo, P)
+    tieni = np.ones(classi.shape, dtype=bool)
     for k2, c2, v2 in altri_piani:
         tieni &= v2 * (P[..., k2] - c2) >= -1e-6
-    rett_pieni = rettangoli_da_maschera((pieno | camere) & tieni, h, asse, c, ia, ib)
-    rett_infill = rettangoli_da_maschera(infill & ~camere & tieni, h, asse, c, ia, ib)
-    rett_vuoti = rettangoli_da_maschera(nucleo & ~infill & ~camere & tieni, h, asse, c, ia, ib)
+    rett_pieni = rettangoli_da_maschera((classi == PIENO) & tieni, h, asse, c, ia, ib)
+    rett_infill = rettangoli_da_maschera((classi == INFILL) & tieni, h, asse, c, ia, ib)
+    rett_vuoti = rettangoli_da_maschera((classi == VUOTO) & tieni, h, asse, c, ia, ib)
     rettangoli = np.concatenate([rett_pieni, rett_infill, rett_vuoti])
     colori = np.concatenate([np.tile(COLORE_TAGLIO_PIENO, (len(rett_pieni), 1)),
                              np.tile(COLORE_TAGLIO_INFILL, (len(rett_infill), 1)),
@@ -1196,6 +1211,11 @@ class App(tk.Tk):
         self._anteprima = None
         self._attesa_anteprima = None
         self._limiti = None                 # zoom della vista 3D (None = tutta la cassa)
+        # seleziona: pannello scelto e piano della sua sezione nella sotto-finestra
+        self.modo_seleziona = tk.StringVar(value="")
+        self.pannello_scelto = None
+        self.piano_pannello = tk.StringVar(value="XY")
+        self._vista_pannello = None         # limiti di zoom della sotto-finestra
 
         self._costruisci()
         self._aggiornamento_pendente = None
@@ -1447,11 +1467,14 @@ class App(tk.Tk):
             return
         if self.modo_sezione.get():
             self._esci_sezione(ridisegna=False)
+        if self.modo_seleziona.get():
+            self._esci_seleziona(ridisegna=False)
         self._nascondi_era_attivo = True
         self.modo_nascondi.set("attivo")
         self.selezionati.clear()
         self.canvas3d.get_tk_widget().configure(cursor="crosshair")
         self._mostra_suggerimento()
+        self._ridisegna_3d()
 
     def _esci_nascondi(self):
         self._nascondi_era_attivo = False
@@ -1473,7 +1496,9 @@ class App(tk.Tk):
         self._esci_nascondi()
 
     def _esc(self, _e=None):
-        if self.modo_sezione.get():
+        if self.modo_seleziona.get():
+            self._esci_seleziona()
+        elif self.modo_sezione.get():
             self._esci_sezione()
         elif self.modo_nascondi.get():
             self._esci_nascondi()
@@ -1487,17 +1512,20 @@ class App(tk.Tk):
             return
         if self.modo_nascondi.get():
             self._esci_nascondi()
+        if self.modo_seleziona.get():
+            self._esci_seleziona(ridisegna=False)
         self._sezione_era_attiva = True
         self.modo_sezione.set("attivo")
-        self.scelta_piano.grid(row=1, column=1, padx=(6, 0), pady=(6, 0), sticky="w")
+        self.scelta_piano.place(x=102, y=48)
         self.canvas3d.get_tk_widget().configure(cursor="crosshair")
         self._suggerimento_sezione()
+        self._ridisegna_3d()
 
     def _esci_sezione(self, ridisegna=True):
         self._sezione_era_attiva = False
         self.modo_sezione.set("")
         self.sezione, self._anteprima = None, None
-        self.scelta_piano.grid_forget()
+        self.scelta_piano.place_forget()
         self.canvas3d.get_tk_widget().configure(cursor="")
         self.suggerimento.place_forget()
         if ridisegna:
@@ -1519,7 +1547,7 @@ class App(tk.Tk):
         else:
             riga = f"Piano {piano}: passa sulla cassa per scegliere dove tagliare"
         self.suggerimento.configure(text=f"{riga}\nClic = seziona   ◆   ESC = esci dalla sezione")
-        self.suggerimento.place(x=12, y=86)
+        self.suggerimento.place(x=12, y=124)
 
     def _punto_sotto(self, x, y):
         """Punto 3D della superficie visibile (pannelli o faccia di taglio) sotto il cursore."""
@@ -1575,13 +1603,211 @@ class App(tk.Tk):
         self._suggerimento_sezione()
         self._ridisegna_3d()
 
+    # ------------------------------------------- seleziona: sezione di un pannello
+    PIANI = {"XY": 2, "YZ": 0, "ZX": 1}                 # piano -> asse perpendicolare
+
+    def _attiva_seleziona(self):
+        if getattr(self, "_seleziona_era_attivo", False):      # secondo clic: chiude
+            self._esci_seleziona()
+            return
+        if self.modo_nascondi.get():
+            self._esci_nascondi()
+        if self.modo_sezione.get():
+            self._esci_sezione(ridisegna=False)
+        self._seleziona_era_attivo = True
+        self.modo_seleziona.set("attivo")
+        self.canvas3d.get_tk_widget().configure(cursor="hand2")
+        self._suggerimento_seleziona()
+
+    def _esci_seleziona(self, ridisegna=True):
+        self._seleziona_era_attivo = False
+        self.modo_seleziona.set("")
+        self.pannello_scelto = None
+        self._sotto_cursore = None
+        self.finestra_pannello.place_forget()
+        self.ax3d.set_position([0.0, 0.0, 1.0, 1.0])
+        self.canvas3d.get_tk_widget().configure(cursor="")
+        self.suggerimento.place_forget()
+        if ridisegna:
+            self._ridisegna_3d()
+
+    def _suggerimento_seleziona(self):
+        if self.pannello_scelto:
+            return
+        riga = f"Sotto il cursore: {self._sotto_cursore[1]}" if self._sotto_cursore else "Passa sopra un pannello"
+        self.suggerimento.configure(text=f"{riga}\nClic = mostra la sezione del pannello   ◆   ESC = chiudi")
+        self.suggerimento.place(x=12, y=124)
+
+    def _scegli_pannello(self, faccia):
+        self.pannello_scelto = faccia
+        self.suggerimento.place_forget()        # la sotto-finestra dice già tutto
+        normale = ASSI_FACCIA[faccia][0]
+        # piano iniziale: il primo perpendicolare al pannello (si vedono guscio e infill nello spessore)
+        nome = next(n for n in ("XY", "YZ", "ZX") if self.PIANI[n] != normale)
+        self._vista_pannello = None
+        self.finestra_pannello.place(relx=1.0, rely=1.0, x=-10, y=-10, anchor="se",
+                                     relwidth=0.52, relheight=0.64)
+        self.ax3d.set_position([0.0, 0.0, 0.5, 1.0])     # la cassa si sposta a sinistra
+        if self.piano_pannello.get() == nome:
+            self._disegna_pannello()
+        else:
+            self.piano_pannello.set(nome)           # il trace ridisegna la sotto-finestra
+        self._ridisegna_3d()
+
+    def _crea_finestra_pannello(self, genitore):
+        """Sotto-finestra a destra della vista 3D con la sezione 2D del pannello scelto."""
+        self.finestra_pannello = Cornice(genitore, raggio=12, margine=2)
+        f = self.finestra_pannello.interno
+        testa = self._frame(f)
+        testa.pack(fill="x")
+        self.titolo_pannello = tk.Label(testa, text="", bg=NERO, fg=ORO, font=self.f_pulsante)
+        self.titolo_pannello.pack(side="left")
+        Pulsante(testa, "✕", self.f_piccolo, 28, comando=self._esci_seleziona).pack(side="right")
+        for nome in ("ZX", "YZ", "XY"):
+            Pulsante(testa, nome, self.f_piccolo, 38, variabile=self.piano_pannello,
+                     valore=nome).pack(side="right", padx=(0, 4))
+        self.piano_pannello.trace_add("write", lambda *_: self._cambia_piano_pannello())
+
+        legenda = self._frame(f)
+        legenda.pack(side="bottom", fill="x", pady=(2, 0))
+        for nome, col in (("Guscio", COLORE_TAGLIO_PIENO), ("Infill", COLORE_TAGLIO_INFILL),
+                          ("Vuoto", COLORE_TAGLIO_VUOTO)):
+            esa = "#%02x%02x%02x" % tuple(int(255 * x) for x in col)
+            tk.Label(legenda, text="■", bg=NERO, fg=esa, font=self.f_numero).pack(side="left")
+            tk.Label(legenda, text=nome, bg=NERO, fg=ORO, font=self.f_piccolo).pack(side="left", padx=(2, 8))
+        self.info_pannello = tk.Label(legenda, text="", bg=NERO, fg=ARGENTO_SC, font=self.f_piccolo)
+        self.info_pannello.pack(side="right")
+
+        self.fig_pannello = Figure(figsize=(3, 2), dpi=100, facecolor=NERO)
+        self.ax_pannello = self.fig_pannello.add_axes([0.11, 0.19, 0.86, 0.77])
+        self.canvas_pannello = FigureCanvasTkAgg(self.fig_pannello, master=f)
+        w = self.canvas_pannello.get_tk_widget()
+        w.configure(bg=NERO, highlightthickness=0)
+        w.pack(fill="both", expand=True, pady=(4, 0))
+        self.canvas_pannello.mpl_connect("scroll_event", self._rotella_pannello)
+        self.canvas_pannello.mpl_connect("button_press_event", self._premi_pannello)
+        self.canvas_pannello.mpl_connect("motion_notify_event", self._trascina_pannello)
+        self.canvas_pannello.mpl_connect("button_release_event", lambda _e: setattr(self, "_trascinamento", None))
+        self._trascinamento = None
+
+
+    def _cambia_piano_pannello(self):
+        self._vista_pannello = None
+        self._disegna_pannello()
+
+    def _dati_sezione_pannello(self):
+        """Piano (asse k, coordinata c) e finestra della sezione a metà del pannello scelto."""
+        geo, f = self._ultimo_disegno, self.pannello_scelto
+        dim, t = geo["dim"], geo["t"]
+        normale = ASSI_FACCIA[f][0]
+        k = self.PIANI[self.piano_pannello.get()]
+        ia, ib = [q for q in range(3) if q != k]
+        verso_zero = f in ("fronte", "sx", "sotto")
+        if k == normale:                                # piano parallelo al pannello: a metà spessore
+            c = t / 2 if verso_zero else dim[k] - t / 2
+            finestra = [(0.0, dim[ia]), (0.0, dim[ib])]
+        else:                                           # piano perpendicolare: a metà pannello
+            c = dim[k] / 2
+            finestra = []
+            for q in (ia, ib):
+                if q == normale:                        # spessore del pannello + 3 mm d'aria
+                    finestra.append((0.0, t + 3.0) if verso_zero else (dim[q] - t - 3.0, dim[q]))
+                else:
+                    finestra.append((0.0, dim[q]))
+        return k, c, ia, ib, finestra, normale, verso_zero
+
+    def _disegna_pannello(self):
+        if not self.pannello_scelto or self._ultimo_disegno is None:
+            return
+        geo = self._ultimo_disegno
+        k, c, ia, ib, finestra, normale, verso_zero = self._dati_sezione_pannello()
+        (a0, a1), (b0, b1) = finestra
+        h = max(0.04, np.sqrt((a1 - a0) * (b1 - b0) / 1.5e6))      # mm per pixel del calcolo
+        A = np.arange(a0 + h / 2, a1, h)
+        B = np.arange(b0 + h / 2, b1, h)
+        P = np.zeros((len(B), len(A), 3))
+        P[..., k], P[..., ia], P[..., ib] = c, A[None, :], B[:, None]
+        classi = classifica_punti(geo, P)
+        prof = P[..., normale] if verso_zero else geo["dim"][normale] - P[..., normale]
+
+        tavolozza = np.array([[0.03, 0.03, 0.03], COLORE_TAGLIO_PIENO,
+                              COLORE_TAGLIO_INFILL, COLORE_TAGLIO_VUOTO])
+        img = tavolozza[classi]
+        img[(prof > geo["t"] + 1e-6) & (classi != ARIA)] *= 0.4     # pareti di altri pannelli: attenuate
+
+        # asse lungo sempre in orizzontale (la sotto-finestra è più larga che alta)
+        estensioni = [(a0, a0 + len(A) * h), (b0, b0 + len(B) * h)]
+        assi = [ia, ib]
+        if (b1 - b0) > (a1 - a0):
+            img = img.transpose(1, 0, 2)
+            estensioni.reverse()
+            assi.reverse()
+        (o0, o1), (v0, v1) = estensioni
+
+        ax = self.ax_pannello
+        ax.clear()
+        ax.set_facecolor(NERO)
+        ax.imshow(img, origin="lower", extent=(o0, o1, v0, v1), interpolation="nearest", aspect="equal")
+        if self._vista_pannello is None:
+            vista = [(o0, o1), (v0, v1)]
+            if k != normale:
+                # taglio perpendicolare: in verticale tutto lo spessore (+3 mm), in
+                # orizzontale un tratto al centro del pannello con le stesse proporzioni
+                # della finestra, così guscio e infill si vedono subito bene
+                bb = ax.get_window_extent()
+                rapporto = bb.width / bb.height if bb.height > 0 else 2.0
+                semi = (v1 - v0) * rapporto / 2
+                centro = (o0 + o1) / 2
+                vista[0] = (max(o0, centro - semi), min(o1, centro + semi))
+            self._vista_pannello = vista
+        ax.set_xlim(*self._vista_pannello[0])
+        ax.set_ylim(*self._vista_pannello[1])
+        nomi = "xyz"
+        ax.set_xlabel(f"{nomi[assi[0]]} [mm]", color=ORO, fontsize=8, labelpad=1)
+        ax.set_ylabel(f"{nomi[assi[1]]} [mm]", color=ORO, fontsize=8, labelpad=1)
+        ax.tick_params(colors=ARGENTO_SC, labelsize=7)
+        for lato in ax.spines.values():
+            lato.set_color(ORO_SCURO)
+        self.titolo_pannello.configure(
+            text=f"{self.pannello_scelto.upper()} · {nomi[k]} = {c:.0f} mm")
+        self.info_pannello.configure(text="rotella = zoom · trascina = sposta")
+        self.canvas_pannello.draw_idle()
+
+    def _rotella_pannello(self, evento):
+        if evento.inaxes is not self.ax_pannello or self._vista_pannello is None:
+            return
+        f = 0.8 if evento.button == "up" else 1.25
+        (x0, x1), (y0, y1) = self._vista_pannello
+        x, y = evento.xdata, evento.ydata
+        self._vista_pannello = [(x + (x0 - x) * f, x + (x1 - x) * f), (y + (y0 - y) * f, y + (y1 - y) * f)]
+        self.ax_pannello.set_xlim(*self._vista_pannello[0])
+        self.ax_pannello.set_ylim(*self._vista_pannello[1])
+        self.canvas_pannello.draw_idle()
+
+    def _premi_pannello(self, evento):
+        if evento.inaxes is self.ax_pannello:
+            self._trascinamento = (evento.x, evento.y, self._vista_pannello)
+
+    def _trascina_pannello(self, evento):
+        if not self._trascinamento or not evento.button:
+            return
+        x0p, y0p, vista = self._trascinamento
+        (x0, x1), (y0, y1) = vista
+        bb = self.ax_pannello.get_window_extent()
+        dx = (evento.x - x0p) / bb.width * (x1 - x0)
+        dy = (evento.y - y0p) / bb.height * (y1 - y0)
+        self._vista_pannello = [(x0 - dx, x1 - dx), (y0 - dy, y1 - dy)]
+        self.ax_pannello.set_xlim(*self._vista_pannello[0])
+        self.ax_pannello.set_ylim(*self._vista_pannello[1])
+        self.canvas_pannello.draw_idle()
+
     def _mostra_suggerimento(self):
         riga = f"Sotto il cursore: {self._sotto_cursore[1]}" if self._sotto_cursore else "Passa sopra una parte"
         self.suggerimento.configure(
             text=f"{riga}\nClic = seleziona ({len(self.selezionati)})   ◆   INVIO = nascondi   ◆   ESC = annulla")
-        self.suggerimento.place(x=12, y=86)
+        self.suggerimento.place(x=12, y=124)
 
-    def _corpo_sotto(self, x, y):
+    def _corpo_sotto(self, x, y, solo_pannelli=False):
         """Corpo visibile più vicino all'osservatore nel punto (x, y) dello schermo."""
         ax = self.ax3d
         e, a = np.radians(ax.elev), np.radians(ax.azim)
@@ -1589,7 +1815,7 @@ class App(tk.Tk):
         M = ax.get_proj()
         migliore = None
         for corpo, P, tipo, nome in self._selezionabili:
-            if corpo[0] == "taglio":
+            if corpo[0] == "taglio" or (solo_pannelli and corpo[0] != "pannello"):
                 continue
             xs, ys, _ = proj3d.proj_transform(P[:, 0], P[:, 1], P[:, 2], M)
             S = ax.transData.transform(np.column_stack([xs, ys]))
@@ -1620,7 +1846,11 @@ class App(tk.Tk):
         clic = (self._pressione is not None and
                 np.hypot(evento.x - self._pressione[0], evento.y - self._pressione[1]) < 4)
         self._pressione = None
-        if self.modo_sezione.get() and clic:
+        if self.modo_seleziona.get() and clic:
+            trovato = self._corpo_sotto(evento.x, evento.y, solo_pannelli=True)
+            if trovato:
+                self._scegli_pannello(trovato[0][1])
+        elif self.modo_sezione.get() and clic:
             self._applica_sezione()
         elif self.modo_nascondi.get() and clic:
             trovato = self._corpo_sotto(evento.x, evento.y)
@@ -1638,12 +1868,15 @@ class App(tk.Tk):
         if self.modo_sezione.get():
             self._anteprima_sotto(evento.x, evento.y)
             return
-        if not self.modo_nascondi.get():
+        if not (self.modo_nascondi.get() or self.modo_seleziona.get()):
             return
-        trovato = self._corpo_sotto(evento.x, evento.y)
+        trovato = self._corpo_sotto(evento.x, evento.y, solo_pannelli=bool(self.modo_seleziona.get()))
         if trovato != self._sotto_cursore:
             self._sotto_cursore = trovato
-            self._mostra_suggerimento()
+            if self.modo_seleziona.get():
+                self._suggerimento_seleziona()
+            else:
+                self._mostra_suggerimento()
             self._ridisegna_3d()
 
     def _ridisegna_3d(self):
@@ -1651,6 +1884,8 @@ class App(tk.Tk):
         if self._ultimo_disegno is None:
             return
         evidenziati = {c: "sel" for c in self.selezionati}
+        if self.pannello_scelto and self.modo_seleziona.get():
+            evidenziati[("pannello", self.pannello_scelto)] = "sel"
         if self._sotto_cursore and self._sotto_cursore[0] not in self.selezionati:
             evidenziati[self._sotto_cursore[0]] = "hover"
         self._selezionabili = disegna_cassa(self.ax3d, self._ultimo_disegno, frozenset(self.nascosti),
@@ -1679,15 +1914,17 @@ class App(tk.Tk):
         self.cubo = CuboVista(interno, self.f_titolo, self._imposta_vista)
         self.cubo.place(relx=1.0, x=-10, y=10, anchor="ne")
 
-        # MOSTRA / NASCONDI in alto a sinistra, suggerimento in basso
-        comandi = self._frame(interno)
-        comandi.place(x=10, y=10)
-        Pulsante(comandi, "MOSTRA", self.f_piccolo, 86, comando=self._mostra_tutto).grid(row=0, column=0)
-        Pulsante(comandi, "NASCONDI", self.f_piccolo, 86, variabile=self.modo_nascondi,
-                 valore="attivo", comando=self._attiva_nascondi).grid(row=0, column=1, padx=(6, 0))
-        Pulsante(comandi, "SEZIONE", self.f_piccolo, 86, variabile=self.modo_sezione,
-                 valore="attivo", comando=self._attiva_sezione).grid(row=1, column=0, pady=(6, 0))
-        self.scelta_piano = self._frame(comandi)            # XY / YZ / ZX, visibile solo in sezione
+        # pulsanti in alto a sinistra, posizionati uno per uno (un contenitore
+        # disegnerebbe un rettangolo nero sopra la cassa)
+        Pulsante(interno, "MOSTRA", self.f_piccolo, 86, comando=self._mostra_tutto).place(x=10, y=10)
+        Pulsante(interno, "NASCONDI", self.f_piccolo, 86, variabile=self.modo_nascondi,
+                 valore="attivo", comando=self._attiva_nascondi).place(x=102, y=10)
+        Pulsante(interno, "SEZIONE", self.f_piccolo, 86, variabile=self.modo_sezione,
+                 valore="attivo", comando=self._attiva_sezione).place(x=10, y=48)
+        Pulsante(interno, "SELEZIONA", self.f_piccolo, 86, variabile=self.modo_seleziona,
+                 valore="attivo", comando=self._attiva_seleziona).place(x=10, y=86)
+        self._crea_finestra_pannello(interno)
+        self.scelta_piano = self._frame(interno)            # XY / YZ / ZX, visibile solo in sezione
         for i, nome in enumerate(("XY", "YZ", "ZX")):
             Pulsante(self.scelta_piano, nome, self.f_piccolo, 40, variabile=self.piano_sezione,
                      valore=nome).pack(side="left", padx=(0 if i == 0 else 4, 0))
@@ -2000,6 +2237,8 @@ class App(tk.Tk):
             self.risultati[gruppo].set(f"{freq[0]:.0f}" if freq else "—")
 
         self._ultimo_disegno = self._geometria(p, drivers)
+        if self.pannello_scelto:
+            self.after_idle(self._disegna_pannello)
         if self.sezione and self.sezione[1] > self._ultimo_disegno["dim"][self.sezione[0]]:
             self.sezione = None                    # la cassa è diventata più piccola del taglio
         self._ridisegna_3d()
