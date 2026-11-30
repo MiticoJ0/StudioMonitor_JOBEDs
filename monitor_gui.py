@@ -1447,6 +1447,47 @@ def modi_piastra(a, b, D, ms, nu, vincolo="Appoggiati", n_max=5):
     return sorted(modi)
 
 
+def forma_1d(L, m, vincolo, x):
+    """Forma modale lungo un lato e le sue derivate (prima e seconda).
+    Appoggiato: sin(mπx/L). Incastrato (approssimata, valore e pendenza nulli
+    ai bordi): sin(mπx/L)·sin(πx/L)."""
+    k, k1 = m * np.pi / L, np.pi / L
+    s, c = np.sin(k * x), np.cos(k * x)
+    if vincolo == "Appoggiati":
+        return s, k * c, -k * k * s
+    s1, c1 = np.sin(k1 * x), np.cos(k1 * x)
+    f = s * s1
+    d1 = k * c * s1 + k1 * s * c1
+    d2 = -(k * k + k1 * k1) * s * s1 + 2 * k * k1 * c * c1
+    return f, d1, d2
+
+
+def fattore_fori(a, b, fori, m, n, nu, vincolo, N=90):
+    """Correzione di Rayleigh della frequenza per i fori nella piastra.
+    Con la forma modale w = X(x)·Y(y) si calcolano energia di deformazione
+        U = ∫ [(w_xx + w_yy)² - 2(1-ν)(w_xx w_yy - w_xy²)] dA
+    ed energia cinetica T = ∫ w² dA, sulla piastra piena e su quella forata
+    (i fori tolgono sia rigidezza sia massa). Il rapporto delle frequenze è
+        f_forata / f_piena = √[(U_forata / U_piena) / (T_forata / T_piena)].
+    fori: lista di (x, y, raggio) in m nelle coordinate del campo."""
+    x = (np.arange(N) + 0.5) * a / N
+    y = (np.arange(N) + 0.5) * b / N
+    X, X1, X2 = forma_1d(a, m, vincolo, x)
+    Y, Y1, Y2 = forma_1d(b, n, vincolo, y)
+    wxx, wyy, wxy = np.outer(Y, X2), np.outer(Y2, X), np.outer(Y1, X1)
+    w = np.outer(Y, X)
+    energia = (wxx + wyy) ** 2 - 2 * (1 - nu) * (wxx * wyy - wxy ** 2)
+    cinetica = w ** 2
+    pieno = np.ones_like(w, dtype=bool)
+    for xc, yc, r in fori:
+        pieno &= (x[None, :] - xc) ** 2 + (y[:, None] - yc) ** 2 > r * r
+    if pieno.all():
+        return 1.0
+    U = energia[pieno].sum() / energia.sum()
+    T = cinetica[pieno].sum() / cinetica.sum()
+    return float(np.sqrt(U / T)) if T > 0 else 1.0
+
+
 def modi_aria(Lx, Ly, Lz, n_max=4):
     """Modi acustici dell'aria in una scatola rigida [m]: f = c/2 √((nx/Lx)² + (ny/Ly)² + (nz/Lz)²)."""
     modi = []
@@ -1467,40 +1508,58 @@ def freq_porta(V, d, L):
 
 
 def campi_pannello(L, t, rinforzi, asse):
-    """Tratti liberi [m] lungo un lato interno del pannello (lungo l'asse 'asse'),
-    tra le pareti e i rinforzi perpendicolari a quell'asse (in mm in ingresso)."""
+    """Tratti liberi lungo un lato interno del pannello (lungo l'asse 'asse'), tra
+    le pareti e i rinforzi perpendicolari a quell'asse. Ingresso in mm, uscita
+    lista di (inizio [mm], lunghezza [m])."""
     tagli = sorted((rf["c"] - rf["sp"] / 2, rf["c"] + rf["sp"] / 2) for rf in rinforzi if rf["k"] == asse)
     campi, inizio = [], t
     for c0, c1 in tagli:
         if c0 > inizio:
-            campi.append((c0 - inizio) / 1000)
+            campi.append((inizio, (c0 - inizio) / 1000))
         inizio = max(inizio, c1)
     if L - t > inizio:
-        campi.append((L - t - inizio) / 1000)
-    return [c for c in campi if c > 1e-3]
+        campi.append((inizio, (L - t - inizio) / 1000))
+    return [c for c in campi if c[1] > 1e-3]
 
 
-def calcola_modi(p, rinforzi, volume_l):
+def calcola_modi(p, rinforzi, volume_l, drivers=()):
     """Tutti i modi della cassa. p: parametri della GUI (mm, GPa, kg/m³);
-    rinforzi: lista dei rinforzi validi. Restituisce dizionario con le liste
+    rinforzi: lista dei rinforzi validi; drivers: driver validi (per i fori). Restituisce dizionario con le liste
     di (f, descrizione) per gruppo, ordinate per frequenza."""
     X, Y, Z, t = p["X"], p["Y"], p["Z"], p["spessore"]
     D, ms = rigidezza_parete(t / 1000, p["guscio"] / 1000, p["E"] * 1e9, p["rho"], p["nu"],
                              MATERIALI[p["materiale"]]["stampabile"], p["tipo_infill"],
                              p["infill"] / 100, p["linea"], p["cella"])
     dim = (X, Y, Z)
-    gruppi = {"Laterali": (1, 2), "Sopra/Sotto": (0, 1), "Fronte/Retro": (0, 2)}   # assi del piano
+    # gruppi di pannelli: assi del piano e le due facce; una faccia con fori
+    # di driver viene calcolata a parte (correzione di Rayleigh)
+    gruppi = {"Laterali": ((1, 2), ("sx", "dx")), "Sopra/Sotto": ((0, 1), ("sotto", "sopra")),
+              "Fronte/Retro": ((0, 2), ("fronte", "retro"))}
+    nomi_faccia = {"sx": "Sinistro", "dx": "Destro", "sotto": "Sotto", "sopra": "Sopra",
+                   "fronte": "Fronte", "retro": "Retro"}
     risultato = {}
-    for nome, (ia, ib) in gruppi.items():
-        modi = []
+    for nome, ((ia, ib), facce) in gruppi.items():
+        fori_per_faccia = {f: [(d["_uv"][0], d["_uv"][1], d["foro"] / 2) for d in drivers if d["_faccia"] == f]
+                           for f in facce}
+        da_calcolare = [(nomi_faccia[f], fori_per_faccia[f]) for f in facce if fori_per_faccia[f]]
+        if len(da_calcolare) < 2:                          # almeno una faccia senza fori
+            senza = [f for f in facce if not fori_per_faccia[f]]
+            etichetta = nome if len(senza) == 2 else nomi_faccia[senza[0]]
+            da_calcolare.append((etichetta, []))
         campi_a = campi_pannello(dim[ia], t, rinforzi, ia)
         campi_b = campi_pannello(dim[ib], t, rinforzi, ib)
         multipli = len(campi_a) * len(campi_b) > 1
-        for i, a in enumerate(campi_a):
-            for j, b in enumerate(campi_b):
-                etichetta = f" campo {i + 1}·{j + 1}" if multipli else ""
-                for f, m, n in modi_piastra(a, b, D, ms, p["nu"], p["vincolo"]):
-                    modi.append((f, f"{nome}{etichetta} ({m},{n}) {a * 1000:.0f}×{b * 1000:.0f} mm"))
+        modi = []
+        for etichetta_faccia, fori in da_calcolare:
+            for i, (a0, a) in enumerate(campi_a):
+                for j, (b0, b) in enumerate(campi_b):
+                    campo = f" campo {i + 1}·{j + 1}" if multipli else ""
+                    fori_campo = [((u - a0) / 1000, (v - b0) / 1000, r / 1000) for u, v, r in fori]
+                    for f, m, n in modi_piastra(a, b, D, ms, p["nu"], p["vincolo"]):
+                        if fori_campo:
+                            f *= fattore_fori(a, b, fori_campo, m, n, p["nu"], p["vincolo"])
+                        foro = " con fori" if fori_campo else ""
+                        modi.append((f, f"{etichetta_faccia}{campo}{foro} ({m},{n}) {a * 1000:.0f}×{b * 1000:.0f} mm"))
         risultato[nome] = sorted(modi)
     Lx, Ly, Lz = [(L - 2 * t) / 1000 for L in dim]
     risultato["Aria interna"] = [(f, f"Aria ({x},{y},{z})") for f, x, y, z in modi_aria(Lx, Ly, Lz)]
@@ -2757,17 +2816,19 @@ class App(tk.Tk):
             self._etichetta(tabella, unita, font=self.f_piccolo).grid(row=r, column=2, sticky="w", padx=(4, 0))
 
         self._etichetta(alto, "Crossover").grid(row=2, column=0, sticky="nw", pady=(20, 0))
-        cornice = Cornice(alto, raggio=12, margine=4, adatta=True)
+        riga_xo = self._frame(alto)                   # crossover e porta/bordi affiancati
+        riga_xo.grid(row=2, column=1, columnspan=2, sticky="nw", padx=(14, 0), pady=(12, 0))
+        cornice = Cornice(riga_xo, raggio=12, margine=4, adatta=True)
         box = cornice.interno
-        cornice.grid(row=2, column=1, sticky="nw", padx=(14, 0), pady=(12, 0))
+        cornice.pack(side="left", anchor="n")
         for r, (k, nome) in enumerate([("fc1", "1"), ("fc2", "2")]):
             self._etichetta(box, nome).grid(row=r, column=0, sticky="w", padx=(0, 8))
             self._entry(box, k, 6).grid(row=r, column=1, pady=3)
             self._etichetta(box, "Hz").grid(row=r, column=2, padx=(6, 0))
         # porta reflex e vincolo dei bordi dei pannelli
-        cornice = Cornice(alto, raggio=12, margine=4, adatta=True)
+        cornice = Cornice(riga_xo, raggio=12, margine=4, adatta=True)
         box = cornice.interno
-        cornice.grid(row=2, column=2, sticky="nw", padx=(10, 0), pady=(12, 0))
+        cornice.pack(side="left", anchor="n", padx=(10, 0))
         self._etichetta(box, "Porta Ø / L", font=self.f_piccolo).grid(row=0, column=0, sticky="w")
         riga = self._frame(box)
         riga.grid(row=0, column=1, sticky="w", padx=(6, 0), pady=3)
@@ -2911,7 +2972,7 @@ class App(tk.Tk):
         self._ultimo_disegno = self._geometria(p, drivers, rinforzi)
 
         # modi naturali: pannelli (sandwich, divisi dai rinforzi), aria interna, porta
-        self._ultimi_modi = calcola_modi(p, rinforzi, vol_l)
+        self._ultimi_modi = calcola_modi(p, rinforzi, vol_l, [d for _n, d in drivers])
         self.modi = {g: [f for f, _d in lista] for g, lista in self._ultimi_modi.items()}
         for gruppo, lista in self._ultimi_modi.items():
             self.risultati[gruppo].set(f"{lista[0][0]:.0f}" if lista else "—")
