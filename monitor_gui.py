@@ -898,26 +898,26 @@ def coordinate_pannello(geo, P):
     return locali, pannello
 
 
-def materiale_celle(geo, P):
-    """Infill "Celle": il nucleo di ogni pannello è vuoto e diviso in celle quadrate
-    da costole perpendicolari al pannello, spesse quanto la linea infill. Le costole
-    sono distribuite in modo uniforme tra le facce interne delle pareti adiacenti
-    (passo il più vicino possibile a quello scelto)."""
-    dim, t, w, s = geo["dim"], geo["t"], geo["linea"], geo["cella"]
-    locali, pannello = coordinate_pannello(geo, P)
-    materiale = np.zeros(len(P), dtype=bool)
-    for j, f in enumerate(NORMALI):
-        sel = pannello == j
-        if not sel.any():
-            continue
-        _a, iu, iv = ASSI_FACCIA[f]
-        for col, q in ((0, iu), (1, iv)):          # costole nelle due direzioni del pannello
-            campata = dim[q] - 2 * t
-            passo = campata / max(1, round(campata / s))
-            coord = locali[sel, col] - t
-            dist = np.abs(coord - passo * np.round(coord / passo))
-            materiale[np.flatnonzero(sel)[dist < w / 2]] = True
+def celle_locali(locali, faccia, dim, t, w, s):
+    """Infill "Celle" di un pannello: nucleo vuoto diviso in celle quadrate da
+    costole perpendicolari al pannello, spesse w. Le costole sono distribuite in
+    modo uniforme tra le facce interne delle pareti adiacenti (passo il più vicino
+    possibile a s). locali: coordinate (u, v, n) del pannello."""
+    _a, iu, iv = ASSI_FACCIA[faccia]
+    materiale = np.zeros(len(locali), dtype=bool)
+    for col, q in ((0, iu), (1, iv)):              # costole nelle due direzioni del pannello
+        campata = dim[q] - 2 * t
+        passo = campata / max(1, round(campata / s))
+        coord = locali[:, col] - t
+        materiale |= np.abs(coord - passo * np.round(coord / passo)) < w / 2
     return materiale
+
+
+def parametri_pannello(geo, faccia):
+    """Guscio e infill di un pannello: quelli 'custom' se impostati, altrimenti quelli della cassa."""
+    return geo.get("pannelli", {}).get(faccia) or {
+        "guscio": geo["guscio"], "tipo": geo["tipo_infill"], "infill": geo["infill"],
+        "linea": geo["linea"], "cella": geo["cella"]}
 
 
 def foro_rinforzo(rf, dim, t):
@@ -989,7 +989,7 @@ def classifica_punti(geo, P):
     sd_est = sdf_scatola(P, np.zeros(3), dim, r)
     sd_int = sdf_scatola(P, np.full(3, t), dim - t, max(r - t, 0.0))
     parete = (sd_est < 0) & (sd_int > 0)
-    pieno = parete & ((-sd_est < g) | (sd_int < g))
+    pieno_fori = np.zeros_like(parete)                 # perimetri attorno ai fori dei driver
     camere = np.zeros_like(parete)
     tubi = np.zeros_like(parete)                       # volume pieno dei tubi delle camere
     for d in geo["drivers"]:
@@ -1000,7 +1000,7 @@ def classifica_punti(geo, P):
         nella_parete = prof < t + 0.5
         R_foro = d["foro"] / 2
         foro = nella_parete & (rad < R_foro)
-        pieno |= parete & nella_parete & (rad < R_foro + g)   # perimetri attorno al foro
+        pieno_fori |= parete & nella_parete & (rad < R_foro + g)   # perimetri attorno al foro
         parete &= ~foro
         if d.get("camera"):
             R_in = d["d_camera"] / 2
@@ -1011,18 +1011,30 @@ def classifica_punti(geo, P):
     if not geo["stampabile"]:                               # legno: parete piena
         classi[parete] = PIENO
     else:
-        pieno &= parete
-        nucleo = parete & ~pieno
-        materiale = np.zeros_like(nucleo)
-        if geo["tipo_infill"] == "Celle":
-            materiale[nucleo] = materiale_celle(geo, P[nucleo])
-        else:
-            # Grid e Gyroid nelle coordinate del pannello: stesso disegno su ogni pannello
-            locali, _ = coordinate_pannello(geo, P[nucleo])
-            materiale[nucleo] = materiale_infill(locali, geo["tipo_infill"], geo["infill"] / 100, geo["linea"])
-        classi[nucleo] = VUOTO
-        classi[materiale] = INFILL
-        classi[pieno] = PIENO
+        # ogni punto di parete usa guscio e infill del proprio pannello (custom o
+        # della cassa), nelle coordinate locali del pannello
+        sub = np.flatnonzero(parete.ravel())
+        Pf = P.reshape(-1, 3)[sub]
+        locali, pannello = coordinate_pannello(geo, Pf)
+        sde, sdi = sd_est.ravel()[sub], sd_int.ravel()[sub]
+        pf = pieno_fori.ravel()[sub]
+        valori = np.full(len(sub), VUOTO, dtype=np.int8)
+        for j, f in enumerate(NORMALI):
+            sel = pannello == j
+            if not sel.any():
+                continue
+            prm = parametri_pannello(geo, f)
+            gg = prm["guscio"]
+            pieno_j = (-sde[sel] < gg) | (sdi[sel] < gg) | pf[sel]
+            nuc = ~pieno_j
+            materiale = np.zeros(sel.sum(), dtype=bool)
+            loc = locali[sel][nuc]
+            if prm["tipo"] == "Celle":
+                materiale[nuc] = celle_locali(loc, f, dim, t, prm["linea"], prm["cella"])
+            else:
+                materiale[nuc] = materiale_infill(loc, prm["tipo"], prm["infill"] / 100, prm["linea"])
+            valori[sel] = np.where(pieno_j, PIENO, np.where(materiale, INFILL, VUOTO))
+        classi.reshape(-1)[sub] = valori
     classi[camere] = PIENO
 
     # pannelli di rinforzo: lastra sul piano scelto che riempie tutta la sezione
@@ -1537,14 +1549,20 @@ def campi_pannello(L, t, rinforzi, asse):
     return [c for c in campi if c[1] > 1e-3]
 
 
-def calcola_modi(p, rinforzi, volume_l, drivers=()):
+def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None):
     """Tutti i modi della cassa. p: parametri della GUI (mm, GPa, kg/m³);
     rinforzi: lista dei rinforzi validi; drivers: driver validi (per i fori). Restituisce dizionario con le liste
     di (f, descrizione) per gruppo, ordinate per frequenza."""
     X, Y, Z, t = p["X"], p["Y"], p["Z"], p["spessore"]
-    D, ms = rigidezza_parete(t / 1000, p["guscio"] / 1000, p["E"] * 1e9, p["rho"], p["nu"],
-                             MATERIALI[p["materiale"]]["stampabile"], p["tipo_infill"],
-                             p["infill"] / 100, p["linea"], p["cella"])
+    custom = custom or {}
+    globali = {"guscio": p["guscio"], "tipo": p["tipo_infill"], "infill": p["infill"],
+               "linea": p["linea"], "cella": p["cella"]}
+
+    def rigidezza(faccia):
+        prm = custom.get(faccia, globali)
+        return rigidezza_parete(t / 1000, prm["guscio"] / 1000, p["E"] * 1e9, p["rho"], p["nu"],
+                                MATERIALI[p["materiale"]]["stampabile"], prm["tipo"],
+                                prm["infill"] / 100, prm["linea"], prm["cella"])
     dim = (X, Y, Z)
     # gruppi di pannelli: assi del piano e le due facce; una faccia con fori
     # di driver viene calcolata a parte (correzione di Rayleigh)
@@ -1556,16 +1574,19 @@ def calcola_modi(p, rinforzi, volume_l, drivers=()):
     for nome, ((ia, ib), facce) in gruppi.items():
         fori_per_faccia = {f: [(d["_uv"][0], d["_uv"][1], d["foro"] / 2, d["flangia"] / 2, d.get("massa", 0.0))
                                for d in drivers if d["_faccia"] == f] for f in facce}
-        da_calcolare = [(nomi_faccia[f], fori_per_faccia[f]) for f in facce if fori_per_faccia[f]]
-        if len(da_calcolare) < 2:                          # almeno una faccia senza fori
-            senza = [f for f in facce if not fori_per_faccia[f]]
-            etichetta = nome if len(senza) == 2 else nomi_faccia[senza[0]]
-            da_calcolare.append((etichetta, []))
+        # le due facce si calcolano una volta sola se sono uguali (niente fori, stesso infill)
+        chiave = {f: (tuple(fori_per_faccia[f]), tuple(sorted(custom.get(f, globali).items()))) for f in facce}
+        if chiave[facce[0]] == chiave[facce[1]]:
+            da_calcolare = [(nome, fori_per_faccia[facce[0]], facce[0])]
+        else:
+            da_calcolare = [(nomi_faccia[f] + (" custom" if f in custom else ""), fori_per_faccia[f], f)
+                            for f in facce]
         campi_a = campi_pannello(dim[ia], t, rinforzi, ia)
         campi_b = campi_pannello(dim[ib], t, rinforzi, ib)
         multipli = len(campi_a) * len(campi_b) > 1
         modi = []
-        for etichetta_faccia, fori in da_calcolare:
+        for etichetta_faccia, fori, faccia in da_calcolare:
+            D, ms = rigidezza(faccia)
             for i, (a0, a) in enumerate(campi_a):
                 for j, (b0, b) in enumerate(campi_b):
                     campo = f" campo {i + 1}·{j + 1}" if multipli else ""
@@ -1611,8 +1632,10 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Monitor FDM – Previsione modi e STL")
-        self.geometry("1580x880")
-        self.minsize(1560, 840)
+        self.geometry("1760x880")
+        self.minsize(1720, 840)
+        if sys.platform == "win32":
+            self.after(0, lambda: self.state("zoomed"))   # parte a schermo intero (massimizzata)
         self.configure(bg=NERO)
 
         ft = primo_font_disponibile(self, FONT_TITOLI)
@@ -1646,6 +1669,7 @@ class App(tk.Tk):
 
         self.colore = tk.StringVar(value="Bianco")
         self.rinforzi = []                  # lista di dizionari di StringVar
+        self.custom = {}                    # faccia -> variabili dell'infill custom del pannello
         self.nome_config = None
         self._istantanea = self.configurazione()
 
@@ -1759,6 +1783,7 @@ class App(tk.Tk):
             "driver": [{k: var.get() for k, var in dv.items()} for dv in self.driver_vars],
             "colore": self.colore.get(),
             "vincolo": self.vincolo.get(),
+            "pannelli_custom": {f: {k: var.get() for k, var in cv.items()} for f, cv in self.custom.items()},
             "rinforzi": [{k: var.get() for k, var in rv.items() if not k.startswith("_")}
                          for rv in self.rinforzi],
         }
@@ -1775,6 +1800,7 @@ class App(tk.Tk):
                        for d in DRIVER_DEFAULT[:MAX_DRIVER]],
             "colore": "Bianco",
             "vincolo": VINCOLI[0],
+            "pannelli_custom": {},
             "rinforzi": [],
         }
 
@@ -1805,6 +1831,12 @@ class App(tk.Tk):
         if c.get("colore") in PALETTE:
             self.colore.set(c["colore"])
         self._caricamento = False
+        self.custom = {}
+        for faccia, dati in c.get("pannelli_custom", {}).items():
+            if faccia in NORMALI:
+                self._variabili_custom(faccia, dati)
+        if self.pannello_scelto and self.modo_seleziona.get():
+            self._mostra_menu_pannello(self.pannello_scelto)
         self.rinforzi = [self._nuove_variabili_rinforzo(dati) for dati in c.get("rinforzi", [])]
         self._ricostruisci_rinforzi()
         self._programma_aggiornamento()
@@ -2108,6 +2140,7 @@ class App(tk.Tk):
         self.pannello_scelto = None
         self._sotto_cursore = None
         self.finestra_pannello.place_forget()
+        self.menu_pannello.pack_forget()
         self.ax3d.set_position([0.0, 0.0, 1.0, 1.0])
         self.canvas3d.get_tk_widget().configure(cursor="")
         self.suggerimento.place_forget()
@@ -2124,6 +2157,7 @@ class App(tk.Tk):
     def _scegli_pannello(self, faccia):
         self.pannello_scelto = faccia
         self.suggerimento.place_forget()        # la sotto-finestra dice già tutto
+        self._mostra_menu_pannello(faccia)
         normale = ASSI_FACCIA[faccia][0]
         # piano iniziale: il primo perpendicolare al pannello (si vedono guscio e infill nello spessore)
         nome = next(n for n in ("XY", "YZ", "ZX") if self.PIANI[n] != normale)
@@ -2136,6 +2170,110 @@ class App(tk.Tk):
         else:
             self.piano_pannello.set(nome)           # il trace ridisegna la sotto-finestra
         self._ridisegna_3d()
+
+    # ---------------------------------------- infill custom del pannello scelto
+    CAMPI_CUSTOM = ("attivo", "guscio", "tipo", "infill", "linea", "cella")
+
+    def _variabili_custom(self, faccia, dati=None):
+        """Variabili dell'infill custom di un pannello (create la prima volta con i
+        valori attuali della cassa, così si parte da lì)."""
+        if faccia not in self.custom:
+            iniziali = {"attivo": "0", "guscio": self.v["guscio"].get(), "tipo": self.tipo_infill.get(),
+                        "infill": self.v["infill"].get(), "linea": self.v["linea"].get(),
+                        "cella": self.v["cella"].get()}
+            iniziali.update({k: str(v) for k, v in (dati or {}).items() if k in self.CAMPI_CUSTOM})
+            cv = {k: tk.StringVar(value=iniziali[k]) for k in self.CAMPI_CUSTOM}
+            for var in cv.values():
+                var.trace_add("write", lambda *_: self._programma_aggiornamento())
+            cv["attivo"].trace_add("write", lambda *_: self.after_idle(self._stato_menu_pannello))
+            cv["tipo"].trace_add("write", lambda *_: self.after_idle(self._stato_menu_pannello))
+            self.custom[faccia] = cv
+        return self.custom[faccia]
+
+    def _mostra_menu_pannello(self, faccia):
+        f = self._menu_pannello_dentro
+        for w in f.winfo_children():
+            w.destroy()
+        cv = self._variabili_custom(faccia)
+        piccolo = self.f_piccolo
+        self._etichetta(f, NOMI_FACCE[faccia].upper(), font=self.f_pulsante).grid(
+            row=0, column=0, columnspan=2, sticky="w")
+        Spunta(f, "Custom infill", cv["attivo"], self.f_etichetta).grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(6, 4))
+
+        def riga(r, testo):
+            tk.Label(f, text=testo, bg=NERO, fg=ORO, font=piccolo).grid(row=r, column=0, sticky="w", pady=2)
+            fr = self._frame(f)
+            fr.grid(row=r, column=1, sticky="w", padx=(6, 0))
+            return fr
+
+        def campo(fr, k, unita):
+            c = Campo(fr, cv[k], 3, self.f_numero)
+            c.pack(side="left")
+            if unita:
+                tk.Label(fr, text=unita, bg=NERO, fg=ORO, font=piccolo).pack(side="left", padx=(3, 0))
+            return c
+
+        self._widget_custom = {
+            "guscio": campo(riga(2, "Guscio"), "guscio", "mm"),
+            "tipo": self._ciclico(riga(3, "Infill"), cv["tipo"], TIPI_INFILL),
+            "infill": campo(riga(4, "%"), "infill", "%"),
+            "linea": campo(riga(5, "Linea"), "linea", "mm"),
+            "cella": campo(riga(6, "Cella"), "cella", "mm"),
+        }
+        self._widget_custom["tipo"].pack(side="left")
+        self._nota_custom = tk.Label(f, text="", bg=NERO, fg=ARGENTO_SC, font=piccolo, justify="left",
+                                     wraplength=140)
+        self._nota_custom.grid(row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self._faccia_menu = faccia
+        if not self.menu_pannello.winfo_ismapped():
+            self.menu_pannello.pack(side="left", fill="y", padx=(10, 0), before=self._tela_rinforzi.master.master.master)
+        self._stato_menu_pannello()
+
+    def _stato_menu_pannello(self):
+        faccia = getattr(self, "_faccia_menu", None)
+        if not faccia or faccia not in self.custom or not self._widget_custom["guscio"].winfo_exists():
+            return
+        cv = self.custom[faccia]
+        attivo = cv["attivo"].get() == "1"
+        stampabile = MATERIALI[self.materiale.get()]["stampabile"]
+        celle = cv["tipo"].get() == "Celle"
+        for k, w in self._widget_custom.items():
+            on = attivo and stampabile and not (k == "infill" and celle) and not (k == "cella" and not celle)
+            if k == "tipo":
+                w.config_stato("normal" if attivo and stampabile else "disabled")
+            else:
+                w.imposta_attivo(on)
+        if not stampabile:
+            nota = "Materiale non stampato: pannello pieno."
+        elif attivo:
+            nota = "Parametri propri: sezioni e modi."
+        else:
+            nota = "Usa guscio e infill della cassa."
+        self._nota_custom.configure(text=nota)
+
+    def leggi_custom(self, p):
+        """Parametri custom validi per faccia + errori."""
+        risultato, err = {}, []
+        for faccia, cv in self.custom.items():
+            if cv["attivo"].get() != "1":
+                continue
+            nome = NOMI_FACCE[faccia]
+            try:
+                prm = {k: leggi_numero(cv[k].get()) for k in ("guscio", "infill", "linea", "cella")}
+            except ValueError:
+                err.append(f"{nome}: valore custom non valido")
+                continue
+            if not 0 <= prm["guscio"] <= p["spessore"] / 2:
+                err.append(f"{nome}: guscio tra 0 e metà spessore muri")
+                continue
+            if not 0 <= prm["infill"] <= 100 or not 0.1 <= prm["linea"] <= 2.0 or \
+                    prm["cella"] < 2 or prm["cella"] <= prm["linea"]:
+                err.append(f"{nome}: infill custom fuori dai limiti")
+                continue
+            prm["tipo"] = cv["tipo"].get()
+            risultato[faccia] = prm
+        return risultato, err
 
     def _crea_finestra_pannello(self, genitore):
         """Sotto-finestra a destra della vista 3D con la sezione 2D del pannello scelto."""
@@ -2438,8 +2576,12 @@ class App(tk.Tk):
         drv.pack(side="right", anchor="n")
         self._pannello_driver(drv)
         rinf = self._frame(sotto)                         # tra parametri e driver
-        rinf.pack(side="left", fill="both", expand=True, padx=(14, 14))
+        rinf.pack(side="right", fill="both", expand=True, padx=(10, 14))
         self._pannello_rinforzi(rinf)
+        # sotto-menu del pannello scelto con SELEZIONA (a sinistra dei rinforzi)
+        self.menu_pannello = Cornice(sotto, raggio=12, margine=2)
+        self.menu_pannello.configure(width=170)
+        self._menu_pannello_dentro = self.menu_pannello.interno
 
         self._etichetta(par, "Dimensioni").grid(row=0, column=0, sticky="w", pady=4)
         riga_dim = self._frame(par)
@@ -2498,11 +2640,11 @@ class App(tk.Tk):
         f = cornice.interno
         testa = self._frame(f)
         testa.pack(fill="x")
-        self._etichetta(testa, "PANNELLI DI RINFORZO", font=self.f_pulsante).pack(side="left")
+        self._etichetta(testa, "PANNELLI DI\nRINFORZO", font=self.f_pulsante, justify="left").pack(side="left")
         Pulsante(testa, "+", self.f_pulsante, 30, comando=self._aggiungi_rinforzo).pack(side="right")
 
         # area scorrevole con la rotella
-        self._tela_rinforzi = tk.Canvas(f, bg=NERO, highlightthickness=0, bd=0, width=200)
+        self._tela_rinforzi = tk.Canvas(f, bg=NERO, highlightthickness=0, bd=0, width=190)
         self._tela_rinforzi.pack(fill="both", expand=True, pady=(6, 0))
         self.lista_rinforzi = self._frame(self._tela_rinforzi)
         self._tela_rinforzi.create_window(0, 0, window=self.lista_rinforzi, anchor="nw")
@@ -2527,7 +2669,7 @@ class App(tk.Tk):
         self.bind_all("<MouseWheel>", rotella, add="+")
         self.bind_all("<Button-4>", rotella, add="+")
         self.bind_all("<Button-5>", rotella, add="+")
-        self._vuoto_rinforzi = tk.Label(f, text="Nessun rinforzo: premi +", bg=NERO, fg=GRIGIO_DIS,
+        self._vuoto_rinforzi = tk.Label(f, text="Nessun rinforzo:\npremi +", bg=NERO, fg=GRIGIO_DIS,
                                         font=self.f_piccolo)
         self._ricostruisci_rinforzi()
 
@@ -2617,6 +2759,7 @@ class App(tk.Tk):
             c_cel.pack(side="left", padx=(3, 0))
             self._campi_rinforzi.append((rv, c_inf, c_lin, c_cel))
         self._aggiorna_campi_rinforzi()
+        self._stato_menu_pannello()
 
     def _ciclico(self, genitore, variabile, opzioni):
         """Pulsante compatto che mostra il valore e a ogni clic passa al successivo."""
@@ -2975,6 +3118,8 @@ class App(tk.Tk):
 
 
         rinforzi, err_r = self.leggi_rinforzi(p)
+        custom, err_c = self.leggi_custom(p)
+        err_r += err_c
         if err_r:
             self.etichetta_stato.config(fg=ROSSO_ERR)
             self.stato.set("  ◆  ".join(err_d + err_r + avvisi))
@@ -2996,10 +3141,10 @@ class App(tk.Tk):
                                         raggio_f) < 0
                 vol_l -= dentro.mean() * np.pi * ((R_est + rf["anello"]) ** 2 - R_est ** 2) * rf["sp"] / 1e6
         self.volume.set(f"{vol_l:.2f}")
-        self._ultimo_disegno = self._geometria(p, drivers, rinforzi)
+        self._ultimo_disegno = self._geometria(p, drivers, rinforzi, custom)
 
         # modi naturali: pannelli (sandwich, divisi dai rinforzi), aria interna, porta
-        self._ultimi_modi = calcola_modi(p, rinforzi, vol_l, [d for _n, d in drivers])
+        self._ultimi_modi = calcola_modi(p, rinforzi, vol_l, [d for _n, d in drivers], custom)
         self.modi = {g: [f for f, _d in lista] for g, lista in self._ultimi_modi.items()}
         for gruppo, lista in self._ultimi_modi.items():
             self.risultati[gruppo].set(f"{lista[0][0]:.0f}" if lista else "—")
@@ -3012,7 +3157,7 @@ class App(tk.Tk):
         self._crossover = (p["fc1"], p["fc2"])
         self._ridisegna_spettro()
 
-    def _geometria(self, p, drivers, rinforzi=None):
+    def _geometria(self, p, drivers, rinforzi=None, custom=None):
         """Tutto ciò che serve per disegnare e sezionare la cassa."""
         lista = []
         for numero, d in drivers:
@@ -3026,6 +3171,7 @@ class App(tk.Tk):
             "stampabile": MATERIALI[p["materiale"]]["stampabile"],
             "drivers": lista,
             "rinforzi": rinforzi or [],
+            "pannelli": custom or {},
             "colore": self.colore.get(),
         }
         # chiave per riusare le facce di taglio già calcolate se la geometria non cambia
@@ -3034,7 +3180,8 @@ class App(tk.Tk):
                          tuple((d["_faccia"], *d["_uv"], d["foro"], d.get("camera"),
                                 d.get("d_camera"), d.get("sp_camera")) for d in lista),
                          tuple(tuple(sorted((k, v) for k, v in rf.items() if k != "nome"))
-                               for rf in geo["rinforzi"]))
+                               for rf in geo["rinforzi"]),
+                         tuple(sorted((f, tuple(sorted(prm.items()))) for f, prm in geo["pannelli"].items())))
         return geo
 
     def _esporta_modi(self):
