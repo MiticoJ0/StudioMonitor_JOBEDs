@@ -98,7 +98,8 @@ DEFAULT = {
     "linea": 0.45,                          # larghezza di linea dell'infill (mm) = spessore costole
     "cella": 30.0,                          # infill "Celle": passo delle costole (mm)
     "raccordo": 5.0,
-    "triangoli": 0.0,                       # cateto dei triangoli interni sugli spigoli (mm), 0 = niente
+    "triangoli": 0.0,                       # cateto dei rinforzi angolari triangolari (mm), 0 = niente
+    "bracci": 40.0,                         # lunghezza di ogni braccio dall'angolo lungo lo spigolo (mm), 0 = tutto lo spigolo
     "E": 2.0, "rho": 1270.0, "nu": 0.38,    # proprietà del materiale (GPa, kg/m³, -)
     "porta_d": 0.0, "porta_l": 100.0,       # porta reflex: diametro e lunghezza (mm), 0 = cassa chiusa
     "fc1": 400.0,                           # woofer / medio
@@ -994,7 +995,15 @@ def spigoli_interni(dim, t):
     return spigoli
 
 
-def triangoli_spigoli(P, dim, t, cateto):
+def tratti_bracci(L_int, bracci):
+    """Tratti (inizio, fine) lungo uno spigolo interno lungo L_int coperti dai bracci
+    dei rinforzi angolari, misurati dalla faccia interna. bracci = 0: tutto lo spigolo."""
+    if bracci <= 0 or 2 * bracci >= L_int:
+        return [(0.0, L_int)]
+    return [(0.0, bracci), (L_int - bracci, L_int)]
+
+
+def triangoli_spigoli(P, dim, t, cateto, bracci=0.0):
     """Triangoli di rinforzo lungo gli spigoli interni (sezione triangolare
     rettangola con cateti 'cateto'). Restituisce (maschera dei punti dentro,
     distanza dall'ipotenusa, cioè dalla superficie verso l'interno della cassa)."""
@@ -1005,14 +1014,17 @@ def triangoli_spigoli(P, dim, t, cateto):
     for asse, (a, la), (b, lb) in spigoli_interni(dim, t):
         da = P[..., a] - t if la == 0 else dim[a] - t - P[..., a]
         db = P[..., b] - t if lb == 0 else dim[b] - t - P[..., b]
-        lungo = (P[..., asse] >= t) & (P[..., asse] <= dim[asse] - t)
+        s = P[..., asse] - t
+        lungo = np.zeros(P.shape[:-1], dtype=bool)
+        for q0, q1 in tratti_bracci(dim[asse] - 2 * t, bracci):
+            lungo |= (s >= q0) & (s <= q1)
         m = lungo & (da >= 0) & (db >= 0) & (da + db < cateto)
         dentro |= m
         d_ipo = np.where(m, np.minimum(d_ipo, (cateto - da - db) / np.sqrt(2)), d_ipo)
     return dentro, d_ipo
 
 
-def mesh_triangoli(dim, t, cateto):
+def mesh_triangoli(dim, t, cateto, bracci=0.0):
     """Superfici dei triangoli sugli spigoli interni (l'ipotenusa, la sola faccia a vista)."""
     quad, normali = [], []
     for asse, (a, la), (b, lb) in spigoli_interni(dim, t):
@@ -1029,8 +1041,11 @@ def mesh_triangoli(dim, t, cateto):
         n /= np.linalg.norm(n)
         # ipotenusa divisa in tratti corti, così l'ordinamento per profondità
         # non la disegna sopra le superfici esterne
-        tratti = np.linspace(s0, s1, max(2, int((s1 - s0) / 20.0) + 1))
-        for q0, q1 in zip(tratti[:-1], tratti[1:]):
+        tratti = []
+        for b0, b1 in tratti_bracci(s1 - s0, bracci):
+            div = np.linspace(s0 + b0, s0 + b1, max(2, int((b1 - b0) / 20.0) + 1))
+            tratti += list(zip(div[:-1], div[1:]))
+        for q0, q1 in tratti:
             A0, B0 = punto(pa + sa * cateto, pb, q0), punto(pa, pb + sb * cateto, q0)
             A1, B1 = punto(pa + sa * cateto, pb, q1), punto(pa, pb + sb * cateto, q1)
             quad.append([A0, B0, B1, A1]); normali.append(n)
@@ -1048,7 +1063,7 @@ def classifica_punti(geo, P):
     parete = (sd_est < 0) & (sd_int > 0)
     # triangoli sugli spigoli interni: fanno parte della parete; la loro superficie
     # verso l'interno è l'ipotenusa (lì ci sono i perimetri del guscio)
-    tri, d_ipo = triangoli_spigoli(P, dim, t, geo.get("triangoli", 0.0))
+    tri, d_ipo = triangoli_spigoli(P, dim, t, geo.get("triangoli", 0.0), geo.get("bracci", 0.0))
     parete |= tri & (sd_int <= 0)
     sd_int = np.where(tri & (sd_int <= 0), d_ipo, sd_int)
     pieno_fori = np.zeros_like(parete)                 # perimetri attorno ai fori dei driver
@@ -1267,7 +1282,7 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
         C.append(np.tile(colore, (tieni.sum(), 1)))
         corpi += [("pannello", f) for f in etich[tieni]]
     if geo.get("triangoli", 0.0) > 0:                 # triangoli sugli spigoli interni
-        q, nn = mesh_triangoli(dim, t, geo["triangoli"])
+        q, nn = mesh_triangoli(dim, t, geo["triangoli"], geo.get("bracci", 0.0))
         Q.append(q); N.append(nn); C.append(np.tile(tinte["interno"], (len(q), 1)))
         corpi += [("triangoli", 0)] * len(q)
     selezionabili = [(("pannello", f), rettangolo_faccia(f, dim), "piano", NOMI_FACCE[f])
@@ -1755,8 +1770,13 @@ def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None):
         else:
             da_calcolare = [(nomi_faccia[f] + (" custom" if f in custom else ""), fori_per_faccia[f], f)
                             for f in facce]
-        campi_a = campi_pannello(dim[ia], t, rinforzi, ia, p.get("triangoli", 0.0))
-        campi_b = campi_pannello(dim[ib], t, rinforzi, ib, p.get("triangoli", 0.0))
+        # i triangoli accorciano le campate solo se corrono lungo tutto lo spigolo;
+        # i rinforzi angolari corti irrigidiscono gli angoli, dove i modi hanno ampiezza quasi nulla
+        def cateto_eff(L_lato):
+            c = p.get("triangoli", 0.0)
+            return c if len(tratti_bracci(L_lato - 2 * t, p.get("bracci", 0.0))) == 1 else 0.0
+        campi_a = campi_pannello(dim[ia], t, rinforzi, ia, cateto_eff(dim[ib]))
+        campi_b = campi_pannello(dim[ib], t, rinforzi, ib, cateto_eff(dim[ia]))
         multipli = len(campi_a) * len(campi_b) > 1
         modi = []
         for etichetta_faccia, fori, faccia in da_calcolare:
@@ -2794,7 +2814,14 @@ class App(tk.Tk):
         self.campo_linea = self._campo(par, 5, "Linea infill", "linea", "mm")
         self.campo_cella = self._campo(par, 6, "Cella", "cella", "mm")
         self._campo(par, 7, "Raccordo bordi", "raccordo", "mm")
-        self._campo(par, 8, "Triangoli spigoli", "triangoli", "mm")
+        self._etichetta(par, "Rinforzi angoli").grid(row=8, column=0, sticky="w", pady=4)
+        riga_ang = self._frame(par)
+        riga_ang.grid(row=8, column=1, columnspan=3, sticky="w")
+        self._etichetta(riga_ang, "lato").grid(row=0, column=0, padx=(0, 4))
+        self._entry(riga_ang, "triangoli", 4).grid(row=0, column=1)
+        self._etichetta(riga_ang, "braccio").grid(row=0, column=2, padx=(10, 4))
+        self._entry(riga_ang, "bracci", 4).grid(row=0, column=3)
+        self._etichetta(riga_ang, "mm").grid(row=0, column=4, padx=(6, 0))
         par.columnconfigure(0, minsize=132)
 
     # ------------------------------------------------------ pannello driver
@@ -3267,7 +3294,9 @@ class App(tk.Tk):
         if not 0 <= p["infill"] <= 100:
             err.append("% infill tra 0 e 100")
         if p["triangoli"] < 0 or p["triangoli"] >= (min(p["X"], p["Y"], p["Z"]) - 2 * p["spessore"]) / 2:
-            err.append("triangoli spigoli: tra 0 e metà della dimensione interna più piccola")
+            err.append("rinforzi angoli: lato tra 0 e metà della dimensione interna più piccola")
+        if p["bracci"] < 0:
+            err.append("rinforzi angoli: braccio ≥ 0 (0 = lungo tutto lo spigolo)")
         if p["raccordo"] < 0 or p["raccordo"] > min(p["X"], p["Y"], p["Z"]) / 2:
             err.append("raccordo bordi troppo grande")
         if not 20 <= p["fc1"] < p["fc2"] <= 20000:
@@ -3303,9 +3332,10 @@ class App(tk.Tk):
 
         t = p["spessore"]
         vol_l = (p["X"] - 2 * t) * (p["Y"] - 2 * t) * (p["Z"] - 2 * t) / 1e6
-        # 12 triangoli sugli spigoli: 4 per asse, sezione c²/2 lungo la dimensione interna
+        # rinforzi angolari: 4 spigoli per asse, sezione c²/2 sui tratti coperti dai bracci
         c_tri = p["triangoli"]
-        vol_l -= 4 * (c_tri ** 2 / 2) * sum(L - 2 * t for L in (p["X"], p["Y"], p["Z"])) / 1e6
+        vol_l -= 4 * (c_tri ** 2 / 2) * sum(sum(q1 - q0 for q0, q1 in tratti_bracci(L - 2 * t, p["bracci"]))
+                                            for L in (p["X"], p["Y"], p["Z"])) / 1e6
         # le camere chiuse occupano volume interno (Ø esterno × lunghezza interna)
         dim = (p["X"], p["Y"], p["Z"])
         for _n, d in drivers:
@@ -3369,13 +3399,14 @@ class App(tk.Tk):
             "cella": p["cella"],
             "stampabile": MATERIALI[p["materiale"]]["stampabile"],
             "triangoli": p["triangoli"],
+            "bracci": p["bracci"],
             "drivers": lista,
             "rinforzi": rinforzi or [],
             "pannelli": custom or {},
             "colore": self.colore.get(),
         }
         # chiave per riusare le facce di taglio già calcolate se la geometria non cambia
-        geo["chiave"] = (tuple(geo["dim"]), geo["t"], geo["r"], geo["triangoli"], geo["guscio"], geo["infill"], geo["linea"], geo["cella"],
+        geo["chiave"] = (tuple(geo["dim"]), geo["t"], geo["r"], geo["triangoli"], geo["bracci"], geo["guscio"], geo["infill"], geo["linea"], geo["cella"],
                          geo["tipo_infill"], geo["stampabile"],
                          tuple((d["_faccia"], *d["_uv"], d["foro"], d.get("camera"),
                                 d.get("d_camera"), d.get("sp_camera")) for d in lista),
