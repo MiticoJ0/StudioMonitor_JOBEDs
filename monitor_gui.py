@@ -2247,18 +2247,27 @@ class App(tk.Tk):
         self._tela_rinforzi.pack(fill="both", expand=True, pady=(6, 0))
         self.lista_rinforzi = self._frame(self._tela_rinforzi)
         self._tela_rinforzi.create_window(0, 0, window=self.lista_rinforzi, anchor="nw")
-        self.lista_rinforzi.bind("<Configure>", lambda _e: self._tela_rinforzi.configure(
-            scrollregion=self._tela_rinforzi.bbox("all")))
+        def regione(_e=None):
+            tela = self._tela_rinforzi
+            tela.configure(scrollregion=(0, 0, self.lista_rinforzi.winfo_reqwidth(),
+                                         max(self.lista_rinforzi.winfo_reqheight(), tela.winfo_height())))
+            if self.lista_rinforzi.winfo_reqheight() <= tela.winfo_height():
+                tela.yview_moveto(0)                 # elenco corto: sempre dall'inizio
+        self.lista_rinforzi.bind("<Configure>", regione)
+        self._tela_rinforzi.bind("<Configure>", regione, add="+")
 
+        # rotella: un solo gestore globale che scorre l'elenco quando il cursore è
+        # sopra l'area dei rinforzi, anche se è sopra un campo o un pulsante
         def rotella(e):
-            if self.lista_rinforzi.winfo_reqheight() > self._tela_rinforzi.winfo_height():
-                self._tela_rinforzi.yview_scroll(-1 if (e.delta > 0 or e.num == 4) else 1, "units")
-        for w in (self._tela_rinforzi,):
-            w.bind("<Enter>", lambda _e: (self.bind_all("<MouseWheel>", rotella),
-                                          self.bind_all("<Button-4>", rotella),
-                                          self.bind_all("<Button-5>", rotella)))
-            w.bind("<Leave>", lambda _e: (self.unbind_all("<MouseWheel>"),
-                                          self.unbind_all("<Button-4>"), self.unbind_all("<Button-5>")))
+            tela = self._tela_rinforzi
+            x, y = self.winfo_pointerxy()
+            dentro = (tela.winfo_rootx() <= x < tela.winfo_rootx() + tela.winfo_width() and
+                      tela.winfo_rooty() <= y < tela.winfo_rooty() + tela.winfo_height())
+            if dentro and self.lista_rinforzi.winfo_reqheight() > tela.winfo_height():
+                tela.yview_scroll(-1 if (getattr(e, "delta", 0) > 0 or e.num == 4) else 1, "units")
+        self.bind_all("<MouseWheel>", rotella, add="+")
+        self.bind_all("<Button-4>", rotella, add="+")
+        self.bind_all("<Button-5>", rotella, add="+")
         self._vuoto_rinforzi = tk.Label(f, text="Nessun rinforzo: premi +", bg=NERO, fg=GRIGIO_DIS,
                                         font=self.f_piccolo)
         self._ricostruisci_rinforzi()
