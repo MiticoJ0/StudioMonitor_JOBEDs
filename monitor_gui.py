@@ -84,7 +84,7 @@ MATERIALI = {
     "Betulla": {"stampabile": False},
 }
 
-TIPI_INFILL = ["Grid", "Gyroid"]
+TIPI_INFILL = ["Grid", "Gyroid", "Celle"]
 
 # Valori iniziali (mm, %, Hz)
 DEFAULT = {
@@ -92,7 +92,8 @@ DEFAULT = {
     "spessore": 8.0,
     "guscio": 1.2,                          # spessore dei perimetri (pareti piene) di ogni muro
     "infill": 20.0,
-    "linea": 0.45,                          # larghezza di linea dell'infill (mm)
+    "linea": 0.45,                          # larghezza di linea dell'infill (mm) = spessore costole
+    "cella": 30.0,                          # infill "Celle": passo delle costole (mm)
     "raccordo": 5.0,
     "fc1": 400.0,                           # woofer / medio
     "fc2": 3000.0,                          # medio / tweeter
@@ -841,6 +842,31 @@ _CACHE_TAGLI = {}
 ARIA, PIENO, INFILL, VUOTO = 0, 1, 2, 3       # classi di un punto del materiale
 
 
+def materiale_celle(geo, P):
+    """Infill "Celle": il nucleo di ogni pannello è vuoto e diviso in celle quadrate
+    da costole perpendicolari al pannello, spesse quanto la linea infill. Le costole
+    sono distribuite in modo uniforme tra le facce interne delle pareti adiacenti
+    (passo il più vicino possibile a quello scelto)."""
+    dim, t, w, s = geo["dim"], geo["t"], geo["linea"], geo["cella"]
+    facce = list(NORMALI)
+    prof = np.stack([P[:, ASSI_FACCIA[f][0]] if f in ("fronte", "sx", "sotto")
+                     else dim[ASSI_FACCIA[f][0]] - P[:, ASSI_FACCIA[f][0]] for f in facce], axis=1)
+    pannello = prof.argmin(axis=1)                 # a quale pannello appartiene il punto
+    materiale = np.zeros(len(P), dtype=bool)
+    for j, f in enumerate(facce):
+        sel = pannello == j
+        if not sel.any():
+            continue
+        _a, iu, iv = ASSI_FACCIA[f]
+        for q in (iu, iv):                         # costole nelle due direzioni del pannello
+            campata = dim[q] - 2 * t
+            passo = campata / max(1, round(campata / s))
+            coord = P[sel, q] - t
+            dist = np.abs(coord - passo * np.round(coord / passo))
+            materiale[np.flatnonzero(sel)[dist < w / 2]] = True
+    return materiale
+
+
 def classifica_punti(geo, P):
     """Per ogni punto P (..., 3) dice cosa c'è nel pezzo stampato:
     ARIA (fuori dalle pareti, fori), PIENO (perimetri/guscio, pareti delle camere),
@@ -871,7 +897,10 @@ def classifica_punti(geo, P):
         pieno &= parete
         nucleo = parete & ~pieno
         materiale = np.zeros_like(nucleo)
-        materiale[nucleo] = materiale_infill(P[nucleo], geo["tipo_infill"], geo["infill"] / 100, geo["linea"])
+        if geo["tipo_infill"] == "Celle":
+            materiale[nucleo] = materiale_celle(geo, P[nucleo])
+        else:
+            materiale[nucleo] = materiale_infill(P[nucleo], geo["tipo_infill"], geo["infill"] / 100, geo["linea"])
         classi[nucleo] = VUOTO
         classi[materiale] = INFILL
         classi[pieno] = PIENO
@@ -1708,6 +1737,11 @@ class App(tk.Tk):
             finestra = [(0.0, dim[ia]), (0.0, dim[ib])]
         else:                                           # piano perpendicolare: a metà pannello
             c = dim[k] / 2
+            if geo["tipo_infill"] == "Celle" and geo["stampabile"]:
+                # a metà può cadere proprio su una costola: si taglia al centro della cella
+                campata = dim[k] - 2 * t
+                passo = campata / max(1, round(campata / geo["cella"]))
+                c = t + passo * (np.floor((c - t) / passo) + 0.5)
             finestra = []
             for q in (ia, ib):
                 if q == normale:                        # spessore del pannello + 3 mm d'aria
@@ -1958,13 +1992,14 @@ class App(tk.Tk):
         riga_inf.grid(row=3, column=1, columnspan=3, sticky="w")
         self.bottoni_infill = []
         for t in TIPI_INFILL:
-            b = self._pulsante(riga_inf, t, self.tipo_infill, 90)
-            b.pack(side="left", padx=(0, 8))
+            b = self._pulsante(riga_inf, t, self.tipo_infill, 74)
+            b.pack(side="left", padx=(0, 6))
             self.bottoni_infill.append(b)
 
         self.campo_infill = self._campo(par, 4, "% infill", "infill", "%")
         self.campo_linea = self._campo(par, 5, "Linea infill", "linea", "mm")
-        self._campo(par, 6, "Raccordo bordi", "raccordo", "mm")
+        self.campo_cella = self._campo(par, 6, "Cella", "cella", "mm")
+        self._campo(par, 7, "Raccordo bordi", "raccordo", "mm")
         par.columnconfigure(0, minsize=150)
 
     # ------------------------------------------------------ pannello driver
@@ -2190,6 +2225,8 @@ class App(tk.Tk):
             err.append("guscio tra 0 e metà dello spessore muri")
         if not 0.1 <= p["linea"] <= 2.0:
             err.append("linea infill tra 0,1 e 2 mm")
+        if p["cella"] < 2 or p["cella"] <= p["linea"]:
+            err.append("cella: almeno 2 mm e più grande della linea infill")
         if not 0 <= p["infill"] <= 100:
             err.append("% infill tra 0 e 100")
         if p["raccordo"] < 0 or p["raccordo"] > min(p["X"], p["Y"], p["Z"]) / 2:
@@ -2207,8 +2244,10 @@ class App(tk.Tk):
         attivo = MATERIALI[self.materiale.get()]["stampabile"]
         for b in self.bottoni_infill:
             b.config_stato("normal" if attivo else "disabled")
-        self.campo_infill.imposta_attivo(attivo)
+        celle = self.tipo_infill.get() == "Celle"
+        self.campo_infill.imposta_attivo(attivo and not celle)    # con le celle conta il passo
         self.campo_linea.imposta_attivo(attivo)
+        self.campo_cella.imposta_attivo(attivo and celle)
 
         p, err = self.leggi_parametri()
         if p is None or err:
@@ -2255,11 +2294,12 @@ class App(tk.Tk):
             "dim": np.array([p["X"], p["Y"], p["Z"]], dtype=float),
             "t": p["spessore"], "r": p["raccordo"], "guscio": p["guscio"],
             "infill": p["infill"], "tipo_infill": p["tipo_infill"], "linea": p["linea"],
+            "cella": p["cella"],
             "stampabile": MATERIALI[p["materiale"]]["stampabile"],
             "drivers": lista,
         }
         # chiave per riusare le facce di taglio già calcolate se la geometria non cambia
-        geo["chiave"] = (tuple(geo["dim"]), geo["t"], geo["r"], geo["guscio"], geo["infill"], geo["linea"],
+        geo["chiave"] = (tuple(geo["dim"]), geo["t"], geo["r"], geo["guscio"], geo["infill"], geo["linea"], geo["cella"],
                          geo["tipo_infill"], geo["stampabile"],
                          tuple((d["_faccia"], *d["_uv"], d["foro"], d.get("camera"),
                                 d.get("d_camera"), d.get("sp_camera")) for d in lista))
