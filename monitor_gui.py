@@ -14,8 +14,13 @@ le funzioni che li riguardano sono già predisposte (vedi "PUNTI DI AGGANCIO").
 Dipendenze: numpy, matplotlib (tkinter è incluso in Python per Windows).
 """
 
+import json
 import logging
+import os
+import re
+import subprocess
 import sys
+from pathlib import Path
 import tkinter as tk
 import tkinter.font as tkfont
 
@@ -96,9 +101,9 @@ TIPI_DRIVER = ["Tweeter", "Mid", "Woofer"]
 MAX_DRIVER = 4
 CAMPI_DRIVER = ["x", "y", "z", "foro", "flangia", "sp"]
 DRIVER_DEFAULT = [
-    {"tipo": "Woofer",  "x": 100, "y": 0, "z": 97,  "foro": 145, "flangia": 175, "sp": 6},
-    {"tipo": "Mid",     "x": 100, "y": 0, "z": 236, "foro": 88,  "flangia": 100, "sp": 5},
-    {"tipo": "Tweeter", "x": 100, "y": 0, "z": 318, "foro": 48,  "flangia": 60,  "sp": 4},
+    {"tipo": "Woofer",  "x": 100, "y": 0, "z": 95,  "foro": 145, "flangia": 175, "sp": 6},
+    {"tipo": "Mid",     "x": 100, "y": 0, "z": 235, "foro": 88,  "flangia": 100, "sp": 5},
+    {"tipo": "Tweeter", "x": 100, "y": 0, "z": 315, "foro": 48,  "flangia": 60,  "sp": 4},
     {"tipo": "Tweeter", "x": 150, "y": 0, "z": 60,  "foro": 48,  "flangia": 60,  "sp": 4},
 ]
 N_DRIVER_DEFAULT = 3
@@ -121,6 +126,17 @@ def faccia_driver(X, Y, Z, x, y, z):
     else:
         u, v, U, V = x, y, X, Y
     return f, u, v, U, V, distanze[f]
+
+
+def cartella_configurazioni():
+    """Cartella dove si salvano le configurazioni: Documenti\\StudioMonitor FDM\\Configurazioni.
+    Sta fuori dalla cartella del programma, così aggiornamenti e git non la toccano."""
+    base = Path.home() / "Documents"
+    if not base.exists():
+        base = Path.home()
+    cartella = base / "StudioMonitor FDM" / "Configurazioni"
+    cartella.mkdir(parents=True, exist_ok=True)
+    return cartella
 
 
 def leggi_numero(testo):
@@ -320,6 +336,7 @@ class Pulsante(tk.Canvas):
                  comando=None, stato="normal", raggio=8):
         super().__init__(genitore, bg=NERO, highlightthickness=0, bd=0, cursor="hand2")
         misura = tkfont.Font(root=genitore, font=font)
+        self.larghezza_min = larghezza_min
         self.w = max(larghezza_min, misura.measure(testo) + 30)
         self.h = misura.metrics("linespace") + 14
         self.configure(width=self.w, height=self.h)
@@ -331,6 +348,13 @@ class Pulsante(tk.Canvas):
         self.bind("<Button-1>", self._clic)
         if variabile is not None:
             variabile.trace_add("write", lambda *_: self._ridisegna())
+        self._ridisegna()
+
+    def imposta_testo(self, testo):
+        self.testo = testo
+        misura = tkfont.Font(root=self, font=self.font)
+        self.w = max(self.larghezza_min, misura.measure(testo) + 30)
+        self.configure(width=self.w)
         self._ridisegna()
 
     def config_stato(self, stato):
@@ -366,6 +390,117 @@ class Pulsante(tk.Canvas):
         self.create_text(self.w / 2, self.h / 2, text=self.testo, font=self.font, fill=testo)
 
 
+class Dialogo(tk.Toplevel):
+    """Finestra di dialogo nel tema nero/oro. Con 'testo_iniziale' mostra anche
+    un campo di testo. Dopo la chiusura: .risultato = pulsante premuto (o None),
+    .testo = contenuto del campo."""
+
+    def __init__(self, app, titolo, messaggio, pulsanti=("OK",), testo_iniziale=None):
+        super().__init__(app)
+        self.configure(bg=NERO)
+        self.title(titolo)
+        self.resizable(False, False)
+        self.transient(app)
+        self.risultato, self.var = None, tk.StringVar(value=testo_iniziale or "")
+        self.testo = self.var.get()
+
+        cornice = Cornice(self, raggio=14, margine=10, adatta=True)
+        cornice.pack(padx=10, pady=10)
+        f = cornice.interno
+        tk.Label(f, text=messaggio, bg=NERO, fg=ORO, font=app.f_etichetta,
+                 justify="left", wraplength=380).pack(anchor="w")
+        if testo_iniziale is not None:
+            campo = Campo(f, self.var, 30, app.f_numero)
+            campo.e.config(justify="left")
+            campo.pack(anchor="w", pady=(10, 0))
+            campo.e.focus_set()
+            campo.e.select_range(0, "end")
+            campo.e.bind("<Return>", lambda _e: self._chiudi(pulsanti[0]))
+        riga = tk.Frame(f, bg=NERO)
+        riga.pack(anchor="e", pady=(16, 0))
+        for p in pulsanti:
+            Pulsante(riga, p, app.f_pulsante, 96, comando=lambda p=p: self._chiudi(p)).pack(side="left", padx=(8, 0))
+
+        self.bind("<Escape>", lambda _e: self._chiudi(None))
+        self.protocol("WM_DELETE_WINDOW", lambda: self._chiudi(None))
+        self.update_idletasks()
+        x = app.winfo_rootx() + (app.winfo_width() - self.winfo_reqwidth()) // 2
+        y = app.winfo_rooty() + (app.winfo_height() - self.winfo_reqheight()) // 3
+        self.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        barra_titolo_scura(self)
+        self.grab_set()
+        self.wait_window()
+
+    def _chiudi(self, pulsante):
+        self.risultato, self.testo = pulsante, self.var.get()
+        self.destroy()
+
+
+class CuboVista(tk.Canvas):
+    """Cubo di navigazione come nei CAD: ruota insieme alla vista; cliccando una
+    faccia la vista si allinea a quella faccia (vista 2D), "ISO" torna all'assonometria."""
+
+    # nome: (normale, elevazione, azimut) della vista corrispondente
+    FACCE = {
+        "FRONTE": ((0, -1, 0), 0, -90),
+        "RETRO":  ((0, 1, 0), 0, 90),
+        "SX":     ((-1, 0, 0), 0, 180),
+        "DX":     ((1, 0, 0), 0, 0),
+        "SOPRA":  ((0, 0, 1), 90, -90),
+        "SOTTO":  ((0, 0, -1), -90, -90),
+    }
+    VISTA_ISO = (25, -55)
+
+    def __init__(self, genitore, font, al_clic, lato=118):
+        super().__init__(genitore, width=lato, height=lato + 22, bg=NERO, highlightthickness=0, bd=0)
+        self.font, self.al_clic, self.lato = font, al_clic, lato
+        self._vista = self.VISTA_ISO
+
+    def disegna(self, elev, azim):
+        self._vista = (elev, azim)
+        self.delete("all")
+        e, a = np.radians(elev), np.radians(azim)
+        cam = np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
+        destra = np.array([-np.sin(a), np.cos(a), 0.0])
+        su = np.array([-np.sin(e) * np.cos(a), -np.sin(e) * np.sin(a), np.cos(e)])
+        scala, cx, cy = self.lato * 0.27, self.lato / 2, self.lato / 2
+
+        def schermo(p):
+            return cx + scala * np.dot(p, destra), cy - scala * np.dot(p, su)
+
+        visibili = []
+        for nome, (n, _el, _az) in self.FACCE.items():
+            n = np.array(n, dtype=float)
+            vis = np.dot(n, cam)
+            if vis > 1e-3:
+                visibili.append((vis, nome, n))
+        for vis, nome, n in sorted(visibili):
+            t1 = np.roll(n, 1) if n[2] == 0 else np.array([1.0, 0, 0])
+            t2 = np.cross(n, t1)
+            angoli = [n + s1 * t1 + s2 * t2 for s1, s2 in [(-1, -1), (1, -1), (1, 1), (-1, 1)]]
+            punti = [c for p in angoli for c in schermo(p)]
+            self.create_polygon(punti, fill="#1d180c", outline=ORO, width=1,
+                                tags=(nome, "p_" + nome))
+            if vis > 0.35:
+                x, y = schermo(n)
+                self.create_text(x, y, text=nome, fill=ORO, font=(self.font[0], 7, "bold"),
+                                 tags=(nome, "t_" + nome))
+            self.tag_bind(nome, "<Enter>", lambda _e, k=nome: self._evidenzia(k, True))
+            self.tag_bind(nome, "<Leave>", lambda _e, k=nome: self._evidenzia(k, False))
+            self.tag_bind(nome, "<Button-1>", lambda _e, k=nome: self.al_clic(*self.FACCE[k][1:]))
+
+        # pulsante per tornare alla vista assonometrica
+        self.create_text(cx, self.lato + 10, text="⌂ ISO", fill=ORO, font=(self.font[0], 8, "bold"), tags="iso")
+        self.tag_bind("iso", "<Enter>", lambda _e: self.itemconfigure("iso", fill=ORO_CHIARO))
+        self.tag_bind("iso", "<Leave>", lambda _e: self.itemconfigure("iso", fill=ORO))
+        self.tag_bind("iso", "<Button-1>", lambda _e: self.al_clic(*self.VISTA_ISO))
+        self.configure(cursor="hand2")
+
+    def _evidenzia(self, nome, acceso):
+        self.itemconfigure("p_" + nome, fill="#3a2e12" if acceso else "#1d180c")
+        self.itemconfigure("t_" + nome, fill=ORO_CHIARO if acceso else ORO)
+
+
 # ----------------------------------------------------------------------------
 # DISEGNO
 # ----------------------------------------------------------------------------
@@ -390,7 +525,7 @@ def cerchio_su_faccia(faccia, u, v, r, scostamento, X, Y, Z, n=72):
 def disegna_driver(ax, X, Y, Z, d, numero, cam):
     """Flangia, foro/cono e parapolvere (o cupola) di un driver sulla sua faccia."""
     f, u, v, _U, _V, _dist = faccia_driver(X, Y, Z, d["x"], d["y"], d["z"])
-    if np.dot(NORMALI[f], cam) <= 0:          # faccia non visibile
+    if np.dot(NORMALI[f], cam) <= 1e-3:       # faccia non visibile (o vista di taglio)
         return
     sp = d["sp"]
 
@@ -463,46 +598,9 @@ def mesh_cassa_raccordata(X, Y, Z, r, n_arco=6, passo=22.0):
     return quad, n
 
 
-def linee_spigoli(X, Y, Z, r, n_arco=8):
-    """Fili d'oro sulla mezzeria dei raccordi: 12 segmenti lungo gli spigoli più,
-    a ogni vertice, tre archi che si uniscono sulla diagonale dell'angolo.
-    Restituisce una lista di (punti Nx3, normali delle facce adiacenti)."""
-    h = np.array([X, Y, Z]) / 2
-    r = float(np.clip(r, 0, h.min() * 0.98))
-    linee = []
-    for asse in range(3):                       # segmenti dritti
-        i, j = [q for q in range(3) if q != asse]
-        for si in (-1, 1):
-            for sj in (-1, 1):
-                n1, n2 = np.zeros(3), np.zeros(3)
-                n1[i], n2[j] = si, sj
-                d = (n1 + n2) / np.sqrt(2)
-                base = h + n1 * (h - r) + n2 * (h - r) + r * d
-                p0, p1 = base.copy(), base.copy()
-                p0[asse], p1[asse] = r, 2 * h[asse] - r
-                linee.append((np.array([p0, p1]), [n1, n2]))
-    if r > 0:                                   # archi sugli 8 vertici
-        t = np.linspace(0, 1, n_arco)[:, None]
-        for sx in (-1, 1):
-            for sy in (-1, 1):
-                for sz in (-1, 1):
-                    s = np.array([sx, sy, sz], dtype=float)
-                    centro = h + s * (h - r)
-                    diag = s / np.sqrt(3)
-                    normali = [np.eye(3)[k] * s[k] for k in range(3)]
-                    for k in range(3):
-                        mezzo = s.copy(); mezzo[k] = 0
-                        mezzo /= np.linalg.norm(mezzo)
-                        direzioni = (1 - t) * mezzo + t * diag
-                        direzioni /= np.linalg.norm(direzioni, axis=1, keepdims=True)
-                        # l'arco prosegue lo spigolo tra le due facce diverse da k
-                        linee.append((centro + r * direzioni, [normali[q] for q in range(3) if q != k]))
-    return linee
-
-
 def disegna_cassa(ax, X, Y, Z, drivers=(), raggio=0.0):
     """Cassa X*Y*Z avorio con spigoli raccordati (raggio) e i driver sulle facce."""
-    elev, azim = getattr(ax, "elev", 20), getattr(ax, "azim", -60)
+    elev, azim = getattr(ax, "elev", 25), getattr(ax, "azim", -55)
     ax.clear()
     ax.computed_zorder = False
 
@@ -521,12 +619,6 @@ def disegna_cassa(ax, X, Y, Z, drivers=(), raggio=0.0):
     pc.set_zorder(1)
     ax.add_collection3d(pc)
 
-    # filo d'oro lungo la mezzeria di ogni raccordo (solo spigoli visibili)
-    for punti, normali_facce in linee_spigoli(X, Y, Z, raggio):
-        if any(np.dot(nf, cam) > 0 for nf in normali_facce):
-            ax.plot(punti[:, 0], punti[:, 1], punti[:, 2], color=ORO, linewidth=1.4,
-                    zorder=2, solid_capstyle="round")
-
     for numero, d in drivers:
         disegna_driver(ax, X, Y, Z, d, numero, cam)
 
@@ -542,6 +634,12 @@ def disegna_cassa(ax, X, Y, Z, drivers=(), raggio=0.0):
         asse.line.set_color(ORO_MEDIO)
         asse._axinfo["grid"].update(color=(0.83, 0.69, 0.22, 0.12), linewidth=0.6)
     ax.set_facecolor(NERO)
+    # nelle viste 2D l'asse che punta verso chi guarda non serve: niente numeri
+    for i, asse in enumerate((ax.xaxis, ax.yaxis, ax.zaxis)):
+        if abs(cam[i]) > 0.99:
+            asse.set_ticks([])
+            asse.set_label_text("")
+    ax.set_proj_type("ortho")          # proiezione ortogonale, come nei CAD
     ax.view_init(elev=elev, azim=azim)
 
 
@@ -644,6 +742,9 @@ class App(tk.Tk):
             self.driver_vars.append(dv)
         self.driver_corrente = 0
 
+        self.nome_config = None
+        self._istantanea = self.configurazione()
+
         self._costruisci()
         self._aggiornamento_pendente = None
         variabili = list(self.v.values()) + [self.materiale, self.tipo_infill, self.n_driver]
@@ -682,8 +783,9 @@ class App(tk.Tk):
 
     # ---------------------------------------------------------------- layout
     def _costruisci(self):
+        self._barra_superiore()
         principale = self._frame(self)
-        principale.pack(fill="both", expand=True, padx=14, pady=14)
+        principale.pack(fill="both", expand=True, padx=14, pady=(10, 14))
         principale.columnconfigure(0, weight=3, uniform="col")
         principale.columnconfigure(1, weight=2, uniform="col")
         principale.rowconfigure(0, weight=1)
@@ -702,6 +804,170 @@ class App(tk.Tk):
         Pulsante(basso, "ESPORTA STL", self.f_pulsante, stato="disabled").pack(side="right")
         Pulsante(basso, "CALCOLA MODI", self.f_pulsante, stato="disabled").pack(side="right", padx=8)
 
+    # ------------------------------------------------ barra configurazioni
+    def _barra_superiore(self):
+        barra = self._frame(self)
+        barra.pack(fill="x", padx=14, pady=(10, 8))
+        self._etichetta(barra, "CONFIGURAZIONE", font=self.f_titolo).pack(side="left", padx=(4, 12))
+        self.p_config = Pulsante(barra, "senza nome  ▾", self.f_pulsante, 240,
+                                 comando=self._menu_configurazioni)
+        self.p_config.pack(side="left")
+        for testo, comando in [("NUOVA", self._nuova), ("SALVA", self._salva),
+                               ("SALVA COME…", self._salva_come), ("CARTELLA", self._apri_cartella)]:
+            Pulsante(barra, testo, self.f_pulsante, 0, comando=comando).pack(side="left", padx=(8, 0))
+        # filo dorato sfumato sotto la barra
+        for colore in ("#3a2e12", ORO_MEDIO, "#3a2e12"):
+            tk.Frame(self, bg=colore, height=1).pack(fill="x", padx=14)
+        self.bind_all("<Control-s>", lambda _e: self._salva())
+        self.protocol("WM_DELETE_WINDOW", self._chiudi_programma)
+
+    def configurazione(self):
+        """Stato attuale di tutti i campi, pronto da salvare in JSON."""
+        return {
+            "versione": 1,
+            "parametri": {k: self.v[k].get() for k in DEFAULT},
+            "materiale": self.materiale.get(),
+            "tipo_infill": self.tipo_infill.get(),
+            "n_driver": self.n_driver.get(),
+            "driver": [{k: var.get() for k, var in dv.items()} for dv in self.driver_vars],
+        }
+
+    @staticmethod
+    def configurazione_default():
+        return {
+            "versione": 1,
+            "parametri": {k: f"{val:g}" for k, val in DEFAULT.items()},
+            "materiale": "PETG",
+            "tipo_infill": TIPI_INFILL[0],
+            "n_driver": N_DRIVER_DEFAULT,
+            "driver": [{"tipo": d["tipo"], **{k: f"{d[k]:g}" for k in CAMPI_DRIVER}}
+                       for d in DRIVER_DEFAULT[:MAX_DRIVER]],
+        }
+
+    def applica_configurazione(self, c):
+        for k, val in c.get("parametri", {}).items():
+            if k in self.v:
+                self.v[k].set(str(val))
+        if c.get("materiale") in MATERIALI:
+            self.materiale.set(c["materiale"])
+        if c.get("tipo_infill") in TIPI_INFILL:
+            self.tipo_infill.set(c["tipo_infill"])
+        for dv, d in zip(self.driver_vars, c.get("driver", [])):
+            for k, var in dv.items():
+                if k in d:
+                    var.set(str(d[k]))
+        self.n_driver.set(max(1, min(MAX_DRIVER, int(c.get("n_driver", N_DRIVER_DEFAULT)))))
+        self.driver_corrente = 0
+        self._ricostruisci_driver()
+
+    def _modificata(self):
+        return self.configurazione() != self._istantanea
+
+    def _aggiorna_nome(self):
+        nome = self.nome_config or "senza nome"
+        self.p_config.imposta_testo(f"{nome}{' *' if self._modificata() else ''}  ▾")
+        self.title(f"Monitor FDM – {nome}{' *' if self._modificata() else ''}")
+
+    def _segna_salvato(self, nome):
+        self.nome_config = nome
+        self._istantanea = self.configurazione()
+        self._aggiorna_nome()
+
+    def _ok_perdere_modifiche(self):
+        """True se si può proseguire (niente da salvare, salvato, o scelto di scartare)."""
+        if not self._modificata():
+            return True
+        d = Dialogo(self, "Modifiche non salvate",
+                    f"La configurazione '{self.nome_config or 'senza nome'}' ha modifiche non salvate.\n"
+                    "Vuoi salvarle?", ("Salva", "Non salvare", "Annulla"))
+        if d.risultato == "Salva":
+            self._salva()
+            return not self._modificata()
+        return d.risultato == "Non salvare"
+
+    def _menu_configurazioni(self):
+        menu = tk.Menu(self, tearoff=0, bg=NERO, fg=ORO, activebackground=ORO_FONDO,
+                       activeforeground=ORO_CHIARO, disabledforeground=GRIGIO_DIS,
+                       font=self.f_etichetta, bd=0, relief="flat")
+        nomi = sorted((p.stem for p in cartella_configurazioni().glob("*.json")), key=str.lower)
+        if not nomi:
+            menu.add_command(label="(nessuna configurazione salvata)", state="disabled")
+        for nome in nomi:
+            menu.add_command(label=("◆ " if nome == self.nome_config else "    ") + nome,
+                             command=lambda n=nome: self._carica(n))
+        x = self.p_config.winfo_rootx()
+        y = self.p_config.winfo_rooty() + self.p_config.winfo_height()
+        menu.tk_popup(x, y)
+
+    def _carica(self, nome):
+        if nome == self.nome_config and not self._modificata():
+            return
+        if not self._ok_perdere_modifiche():
+            return
+        try:
+            dati = json.loads((cartella_configurazioni() / f"{nome}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as errore:
+            Dialogo(self, "Errore", f"Impossibile leggere '{nome}':\n{errore}")
+            return
+        self.applica_configurazione(dati)
+        self._segna_salvato(nome)
+
+    def _nuova(self):
+        if not self._ok_perdere_modifiche():
+            return
+        self.applica_configurazione(self.configurazione_default())
+        self._segna_salvato(None)
+
+    def _scrivi(self, nome):
+        percorso = cartella_configurazioni() / f"{nome}.json"
+        try:
+            percorso.write_text(json.dumps(self.configurazione(), indent=2, ensure_ascii=False),
+                                encoding="utf-8")
+        except OSError as errore:
+            Dialogo(self, "Errore", f"Impossibile salvare '{nome}':\n{errore}")
+            return False
+        self._segna_salvato(nome)
+        return True
+
+    def _salva(self):
+        if self.nome_config is None:
+            self._salva_come()
+        else:
+            self._scrivi(self.nome_config)
+
+    def _salva_come(self):
+        d = Dialogo(self, "Salva configurazione", "Nome della configurazione:",
+                    ("Salva", "Annulla"), testo_iniziale=self.nome_config or "Cassa 1")
+        if d.risultato != "Salva":
+            return
+        nome = re.sub(r'[<>:"/\\|?*]', "", d.testo).strip().rstrip(".")
+        if not nome:
+            return
+        if nome != self.nome_config and (cartella_configurazioni() / f"{nome}.json").exists():
+            conferma = Dialogo(self, "Sovrascrivere?", f"Esiste già '{nome}'. Sovrascriverla?",
+                               ("Sovrascrivi", "Annulla"))
+            if conferma.risultato != "Sovrascrivi":
+                return
+        self._scrivi(nome)
+
+    def _apri_cartella(self):
+        cartella = cartella_configurazioni()
+        try:
+            if sys.platform == "win32":
+                os.startfile(cartella)
+            else:
+                subprocess.Popen(["xdg-open", str(cartella)])
+        except OSError:
+            Dialogo(self, "Cartella configurazioni", str(cartella))
+
+    def _chiudi_programma(self):
+        if self._ok_perdere_modifiche():
+            self.destroy()
+
+    def _imposta_vista(self, elev, azim):
+        self.ax3d.view_init(elev=elev, azim=azim)
+        self.aggiorna()
+
     def _colonna_sinistra(self, f):
         f.rowconfigure(0, weight=1)
         f.columnconfigure(0, weight=1)
@@ -717,6 +983,11 @@ class App(tk.Tk):
         w.configure(bg=NERO, highlightthickness=0)
         w.pack(fill="both", expand=True)
         self.canvas3d.mpl_connect("button_release_event", lambda _e: self.aggiorna())
+        # il cubo segue la rotazione mentre si trascina con il mouse
+        self.canvas3d.mpl_connect("motion_notify_event", lambda e: e.button and
+                                  self.cubo.disegna(self.ax3d.elev, self.ax3d.azim))
+        self.cubo = CuboVista(interno, self.f_titolo, self._imposta_vista)
+        self.cubo.place(relx=1.0, x=-10, y=10, anchor="ne")
 
         sotto = self._frame(f)
         sotto.grid(row=1, column=0, sticky="ew", pady=(14, 0))
@@ -858,27 +1129,25 @@ class App(tk.Tk):
     def _colonna_destra(self, f):
         f.columnconfigure(0, weight=1)
 
+        # Materiale e Crossover nella stessa griglia: i riquadri stanno subito
+        # dopo il titolo più lungo e restano allineati fra loro
         alto = self._frame(f)
-        alto.grid(row=0, column=0, sticky="ew")
-        self._etichetta(alto, "Materiale").grid(row=0, column=0, sticky="nw", pady=4)
+        alto.grid(row=0, column=0, rowspan=2, sticky="w")
+        self._etichetta(alto, "Materiale").grid(row=0, column=0, sticky="nw", pady=(8, 0))
         griglia = self._frame(alto)
-        griglia.grid(row=0, column=1, sticky="w", padx=12)
+        griglia.grid(row=0, column=1, sticky="w", padx=(10, 0))
         for i, nome in enumerate(MATERIALI):
             self._pulsante(griglia, nome, self.materiale, 110).grid(
                 row=i // 2, column=i % 2, padx=4, pady=4)
 
-        xo = self._frame(f)
-        xo.grid(row=1, column=0, sticky="ew", pady=(12, 0))
-        self._etichetta(xo, "Crossover").grid(row=0, column=0, sticky="nw", pady=6)
-        cornice = Cornice(xo, raggio=12, margine=4, adatta=True)
+        self._etichetta(alto, "Crossover").grid(row=1, column=0, sticky="nw", pady=(20, 0))
+        cornice = Cornice(alto, raggio=12, margine=4, adatta=True)
         box = cornice.interno
-        cornice.grid(row=0, column=1, sticky="w", padx=12)
+        cornice.grid(row=1, column=1, sticky="w", padx=(14, 0), pady=(12, 0))
         for r, (k, nome) in enumerate([("fc1", "1"), ("fc2", "2")]):
             self._etichetta(box, nome).grid(row=r, column=0, sticky="w", padx=(0, 8))
             self._entry(box, k, 8).grid(row=r, column=1, pady=3)
             self._etichetta(box, "Hz").grid(row=r, column=2, padx=(6, 0))
-        alto.columnconfigure(0, minsize=110)
-        xo.columnconfigure(0, minsize=110)
 
         cornice = Cornice(f)
         interno = cornice.interno
@@ -940,6 +1209,7 @@ class App(tk.Tk):
 
     def aggiorna(self):
         self._aggiornamento_pendente = None
+        self._aggiorna_nome()
 
         attivo = MATERIALI[self.materiale.get()]["stampabile"]
         for b in self.bottoni_infill:
@@ -967,6 +1237,7 @@ class App(tk.Tk):
 
         disegna_cassa(self.ax3d, p["X"], p["Y"], p["Z"], drivers, p["raccordo"])
         self.canvas3d.draw_idle()
+        self.cubo.disegna(self.ax3d.elev, self.ax3d.azim)
         self._crossover = (p["fc1"], p["fc2"])
         self._ridisegna_spettro()
 
