@@ -114,14 +114,17 @@ MAX_DRIVER = 4
 # (Ø interno e spessore della parete). Valori indicativi: usare i datasheet.
 CAMPI_DRIVER = ["x", "y", "z", "foro", "flangia", "sp", "d_camera", "sp_camera", "massa"]
 DRIVER_DEFAULT = [
-    {"tipo": "Woofer",  "x": 100, "y": 0, "z": 95,  "foro": 145, "flangia": 175, "sp": 6,
-     "camera": False, "d_camera": 150, "sp_camera": 3, "massa": 0},
-    {"tipo": "Mid",     "x": 100, "y": 0, "z": 235, "foro": 88,  "flangia": 100, "sp": 5,
-     "camera": True,  "d_camera": 92,  "sp_camera": 3, "massa": 0},
-    {"tipo": "Tweeter", "x": 100, "y": 0, "z": 315, "foro": 48,  "flangia": 60,  "sp": 4,
-     "camera": False, "d_camera": 52,  "sp_camera": 2, "massa": 0},
-    {"tipo": "Tweeter", "x": 150, "y": 0, "z": 60,  "foro": 48,  "flangia": 60,  "sp": 4,
-     "camera": False, "d_camera": 52,  "sp_camera": 2, "massa": 0},
+    # SIG180-4: foro 145, Ø 180 mm, ~1,65 kg (peso di spedizione Dayton)
+    {"tipo": "Woofer",  "x": 100, "y": 0, "z": 95,  "foro": 145, "flangia": 180, "sp": 6,
+     "camera": False, "d_camera": 150, "sp_camera": 3, "massa": 1.65},
+    # RS100P-4: foro 77,2, Ø 98 mm, ~0,64 kg (peso di spedizione Dayton)
+    {"tipo": "Mid",     "x": 100, "y": 0, "z": 235, "foro": 77.2, "flangia": 98, "sp": 5,
+     "camera": True,  "d_camera": 80,  "sp_camera": 3, "massa": 0.64},
+    # TD20F-4: foro 38, Ø 65 mm, ~0,09 kg
+    {"tipo": "Tweeter", "x": 100, "y": 0, "z": 315, "foro": 38, "flangia": 65, "sp": 4,
+     "camera": False, "d_camera": 42,  "sp_camera": 2, "massa": 0.09},
+    {"tipo": "Tweeter", "x": 150, "y": 0, "z": 60,  "foro": 38, "flangia": 65, "sp": 4,
+     "camera": False, "d_camera": 42,  "sp_camera": 2, "massa": 0.09},
 ]
 N_DRIVER_DEFAULT = 3
 
