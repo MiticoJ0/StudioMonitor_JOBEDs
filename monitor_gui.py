@@ -1,0 +1,982 @@
+# -*- coding: utf-8 -*-
+"""
+Monitor FDM - Previsione modi e creazione STL
+Fase 1: solo interfaccia grafica (GUI), tema nero / oro / argento.
+
+Struttura della finestra (dallo schizzo):
+  - colonna sinistra : anteprima 3D della cassa + parametri geometrici e di stampa
+  - colonna destra   : materiale, crossover, grafico in frequenza, risultati
+
+Per ora vengono calcolati solo il volume interno e l'anteprima 3D.
+I modi naturali dei pannelli e l'export STL arrivano nelle fasi successive:
+le funzioni che li riguardano sono già predisposte (vedi "PUNTI DI AGGANCIO").
+
+Dipendenze: numpy, matplotlib (tkinter è incluso in Python per Windows).
+"""
+
+import logging
+import sys
+import tkinter as tk
+import tkinter.font as tkfont
+
+import numpy as np
+import matplotlib
+matplotlib.use("TkAgg")
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.ticker import FixedLocator, FuncFormatter, NullLocator
+from matplotlib.patches import FancyBboxPatch
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+from PIL import Image, ImageDraw, ImageTk
+
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
+
+
+# ----------------------------------------------------------------------------
+# TEMA (colori e caratteri) - tutto lo stile si cambia da qui
+# ----------------------------------------------------------------------------
+NERO        = "#000000"
+NERO_CAMPO  = "#0b0a08"     # sfondo dei campi di testo
+ORO         = "#d4af37"     # scritte
+ORO_CHIARO  = "#f3dc8c"     # riflesso / evidenziazione
+ORO_MEDIO   = "#a8873a"
+ORO_SCURO   = "#4a3b17"
+ORO_FONDO   = "#2a2210"     # pulsante selezionato
+ARGENTO     = "#e6e8eb"     # numeri
+ARGENTO_SC  = "#9aa0a6"
+GRIGIO_DIS  = "#4d4532"     # elementi disattivati
+ROSSO_ERR   = "#e0705c"
+
+# sfumatura dei bordi: dall'esterno (scuro) al filo centrale chiaro e ritorno
+SFUMATURA_BORDO = ["#120e05", "#3a2e12", "#7d6528", "#c9a54e", "#f3dc8c", "#c9a54e", "#5e4b1e"]
+
+COLORI_MODI = {"Laterali": "#ff8a65", "Sopra/Sotto": "#64b5f6", "Fronte/Retro": "#81c784"}
+
+FONT_TITOLI = ["Cinzel", "Trajan Pro", "Palatino Linotype", "Book Antiqua", "Georgia", "Cardo", "DejaVu Serif"]
+FONT_NUMERI = ["Segoe UI", "Bahnschrift", "Fira Sans", "DejaVu Sans"]
+
+matplotlib.rcParams.update({
+    "font.family": "serif",
+    "font.serif": FONT_TITOLI,
+    "text.color": ORO,
+    "axes.labelcolor": ORO,
+    "xtick.color": ARGENTO_SC,
+    "ytick.color": ARGENTO_SC,
+})
+
+
+# ----------------------------------------------------------------------------
+# DATI
+# ----------------------------------------------------------------------------
+# Materiali selezionabili. "stampabile" = False disattiva i campi di infill.
+# Le proprietà meccaniche (E, nu, rho) verranno aggiunte nella fase dei modi.
+MATERIALI = {
+    "PETG":    {"stampabile": True},
+    "PA6-CF":  {"stampabile": True},
+    "PC":      {"stampabile": True},
+    "Betulla": {"stampabile": False},
+}
+
+TIPI_INFILL = ["Grid", "Gyroid"]
+
+# Valori iniziali (mm, %, Hz)
+DEFAULT = {
+    "X": 200.0, "Y": 170.0, "Z": 350.0,   # larghezza, profondità, altezza
+    "spessore": 8.0,
+    "infill": 20.0,
+    "raccordo": 5.0,
+    "fc1": 400.0,                           # woofer / medio
+    "fc2": 3000.0,                          # medio / tweeter
+}
+
+
+# Driver: tipo, centro (x, y, z) in mm, Ø foro, Ø flangia, spessore flangia.
+# Valori di partenza indicativi: vanno sostituiti con quelli dei datasheet.
+TIPI_DRIVER = ["Tweeter", "Mid", "Woofer"]
+MAX_DRIVER = 4
+CAMPI_DRIVER = ["x", "y", "z", "foro", "flangia", "sp"]
+DRIVER_DEFAULT = [
+    {"tipo": "Woofer",  "x": 100, "y": 0, "z": 97,  "foro": 145, "flangia": 175, "sp": 6},
+    {"tipo": "Mid",     "x": 100, "y": 0, "z": 236, "foro": 88,  "flangia": 100, "sp": 5},
+    {"tipo": "Tweeter", "x": 100, "y": 0, "z": 318, "foro": 48,  "flangia": 60,  "sp": 4},
+    {"tipo": "Tweeter", "x": 150, "y": 0, "z": 60,  "foro": 48,  "flangia": 60,  "sp": 4},
+]
+N_DRIVER_DEFAULT = 3
+
+# facce della cassa: normale uscente e coordinate (u, v) sul piano della faccia
+NORMALI = {"fronte": (0, -1, 0), "retro": (0, 1, 0), "sx": (-1, 0, 0),
+           "dx": (1, 0, 0), "sotto": (0, 0, -1), "sopra": (0, 0, 1)}
+
+
+def faccia_driver(X, Y, Z, x, y, z):
+    """Faccia più vicina al centro del driver, coordinate (u, v) su di essa,
+    misure (U, V) della faccia e distanza del centro dal piano della faccia."""
+    distanze = {"sx": abs(x), "dx": abs(X - x), "fronte": abs(y),
+                "retro": abs(Y - y), "sotto": abs(z), "sopra": abs(Z - z)}
+    f = min(distanze, key=distanze.get)
+    if f in ("fronte", "retro"):
+        u, v, U, V = x, z, X, Z
+    elif f in ("sx", "dx"):
+        u, v, U, V = y, z, Y, Z
+    else:
+        u, v, U, V = x, y, X, Y
+    return f, u, v, U, V, distanze[f]
+
+
+def leggi_numero(testo):
+    """Converte il testo di un campo in float (accetta anche la virgola)."""
+    return float(testo.strip().replace(",", "."))
+
+
+def primo_font_disponibile(radice, candidati):
+    disponibili = set(tkfont.families(radice))
+    for nome in candidati:
+        if nome in disponibili:
+            return nome
+    return candidati[-1]
+
+
+def barra_titolo_scura(finestra):
+    """Solo Windows: barra del titolo nera con testo e bordo dorati.
+    Windows 11 accetta i colori; Windows 10 applica solo la modalità scura."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        finestra.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(finestra.winfo_id())
+        dwm = ctypes.windll.dwmapi
+
+        def imposta(attributo, valore):
+            v = ctypes.c_int(valore)
+            dwm.DwmSetWindowAttribute(hwnd, attributo, ctypes.byref(v), ctypes.sizeof(v))
+
+        def bgr(colore):                     # "#RRGGBB" -> 0x00BBGGRR
+            r, g, b = int(colore[1:3], 16), int(colore[3:5], 16), int(colore[5:7], 16)
+            return (b << 16) | (g << 8) | r
+
+        imposta(20, 1)                       # modalità scura
+        imposta(34, bgr(ORO_MEDIO))          # colore bordo finestra
+        imposta(35, bgr(NERO))               # colore barra del titolo
+        imposta(36, bgr(ORO))                # colore testo del titolo
+    except Exception:
+        pass
+
+
+# ----------------------------------------------------------------------------
+# WIDGET ARROTONDATI
+# Tkinter non disegna angoli arrotondati: i bordi vengono generati come immagini
+# (Pillow, già installato con matplotlib), disegnate 4 volte più grandi e poi
+# rimpicciolite, così le curve risultano morbide (antialiasing).
+# ----------------------------------------------------------------------------
+def pil_arrotondata(w, h, raggio, strati, riempimento, sfondo=NERO, ss=4):
+    """Rettangolo arrotondato w*h (immagine Pillow): 'strati' sono i colori del
+    bordo dall'esterno verso l'interno (1 px ciascuno), 'riempimento' l'interno."""
+    w, h = max(int(w), 2), max(int(h), 2)
+    img = Image.new("RGB", (w * ss, h * ss), sfondo)
+    d = ImageDraw.Draw(img)
+    for i, colore in enumerate(list(strati) + [riempimento]):
+        x0, y0, x1, y1 = i * ss, i * ss, (w - i) * ss - 1, (h - i) * ss - 1
+        if x1 - x0 < 2 or y1 - y0 < 2:
+            break
+        r = max(raggio - i, 1) * ss
+        d.rounded_rectangle([x0, y0, x1, y1], radius=r, fill=colore)
+    return img.resize((w, h), Image.LANCZOS)
+
+
+def immagine_arrotondata(w, h, raggio, strati, riempimento, sfondo=NERO):
+    return ImageTk.PhotoImage(pil_arrotondata(w, h, raggio, strati, riempimento, sfondo))
+
+
+def immagine_linguetta(w, h, raggio, strati, riempimento):
+    """Linguetta stile foglio Excel: lato superiore aperto, angoli in basso arrotondati."""
+    extra = raggio + len(strati) + 2
+    img = pil_arrotondata(w, h + extra, raggio, strati, riempimento)
+    return ImageTk.PhotoImage(img.crop((0, extra, w, h + extra)))
+
+
+class Cornice(tk.Canvas):
+    """Cornice dorata sfumata con angoli arrotondati.
+    adatta=False: la cornice si allarga con il layout e il contenuto la riempie.
+    adatta=True : la cornice prende la misura del contenuto."""
+
+    def __init__(self, genitore, raggio=16, strati=None, margine=0, adatta=False):
+        super().__init__(genitore, bg=NERO, highlightthickness=0, bd=0)
+        self.raggio = raggio
+        self.strati = strati or SFUMATURA_BORDO
+        self.adatta = adatta
+        self._img = None
+        self._attesa = None
+        # distanza del contenuto dal bordo: spessore della sfumatura + parte curva
+        self.inset = len(self.strati) + int(raggio * 0.35) + margine
+        self.interno = tk.Frame(self, bg=NERO)
+        if adatta:
+            self.interno.place(x=self.inset, y=self.inset)
+            self.interno.bind("<Configure>", self._adatta_misura)
+        else:
+            self.interno.place(x=self.inset, y=self.inset, relwidth=1, relheight=1,
+                               width=-2 * self.inset, height=-2 * self.inset)
+        self.bind("<Configure>", self._programma)
+
+    def _adatta_misura(self, _e=None):
+        self.configure(width=self.interno.winfo_reqwidth() + 2 * self.inset,
+                       height=self.interno.winfo_reqheight() + 2 * self.inset)
+
+    def _programma(self, _e=None):
+        if self._attesa:
+            self.after_cancel(self._attesa)
+        self._attesa = self.after(30, self._ridisegna)
+
+    def _ridisegna(self):
+        self._attesa = None
+        w, h = self.winfo_width(), self.winfo_height()
+        if w < 4 or h < 4:
+            return
+        self._img = immagine_arrotondata(w, h, self.raggio, self.strati, NERO)
+        self.delete("bordo")
+        self.create_image(0, 0, image=self._img, anchor="nw", tags="bordo")
+
+
+class Campo(tk.Canvas):
+    """Campo di testo con bordo dorato arrotondato (si illumina quando è attivo)."""
+
+    def __init__(self, genitore, variabile, larghezza, font, raggio=7):
+        super().__init__(genitore, bg=NERO, highlightthickness=0, bd=0)
+        self.e = tk.Entry(self, textvariable=variabile, width=larghezza, justify="right",
+                          font=font, bg=NERO_CAMPO, fg=ARGENTO, insertbackground=ORO_CHIARO,
+                          relief="flat", bd=0, highlightthickness=0,
+                          disabledbackground=NERO_CAMPO, disabledforeground=GRIGIO_DIS,
+                          selectbackground=ORO_SCURO, selectforeground=ARGENTO)
+        self.raggio = raggio
+        self.w = self.e.winfo_reqwidth() + 16
+        self.h = self.e.winfo_reqheight() + 10
+        self.configure(width=self.w, height=self.h)
+        self.create_window(self.w / 2, self.h / 2, window=self.e)
+        self.fuoco, self.attivo, self._img = False, True, None
+        self.e.bind("<FocusIn>", lambda _e: self._imposta_fuoco(True))
+        self.e.bind("<FocusOut>", lambda _e: self._imposta_fuoco(False))
+        self.bind("<Button-1>", lambda _e: self.e.focus_set())
+        self._ridisegna()
+
+    def _imposta_fuoco(self, valore):
+        self.fuoco = valore
+        self._ridisegna()
+
+    def imposta_attivo(self, attivo):
+        self.attivo = attivo
+        self.e.config(state="normal" if attivo else "disabled")
+        self._ridisegna()
+
+    def _ridisegna(self):
+        if not self.attivo:
+            strati = ["#1a160b", "#2e2817"]
+        elif self.fuoco:
+            strati = ["#7d6528", ORO_CHIARO]
+        else:
+            strati = ["#2a2210", "#7d6528"]
+        self._img = immagine_arrotondata(self.w, self.h, self.raggio, strati, NERO_CAMPO)
+        self.delete("bordo")
+        self.create_image(0, 0, image=self._img, anchor="nw", tags="bordo")
+
+
+class Linguetta(tk.Canvas):
+    """Linguetta cliccabile (come i fogli di Excel) che pende sotto un pannello."""
+
+    def __init__(self, genitore, testo, font, selezionata, comando, raggio=7):
+        super().__init__(genitore, bg=NERO, highlightthickness=0, bd=0, cursor="hand2")
+        misura = tkfont.Font(root=genitore, font=font)
+        self.w = misura.measure(testo) + 26
+        self.h = misura.metrics("linespace") + 10
+        self.configure(width=self.w, height=self.h)
+        self.testo, self.font, self.raggio = testo, font, raggio
+        self.selezionata, self.sopra, self._img = selezionata, False, None
+        self.bind("<Enter>", lambda _e: self._hover(True))
+        self.bind("<Leave>", lambda _e: self._hover(False))
+        self.bind("<Button-1>", lambda _e: comando())
+        self._ridisegna()
+
+    def _hover(self, valore):
+        self.sopra = valore
+        self._ridisegna()
+
+    def _ridisegna(self):
+        if self.selezionata:
+            strati, fondo, testo = ["#7d6528", ORO_CHIARO, "#a8873a"], ORO_FONDO, ORO_CHIARO
+        elif self.sopra:
+            strati, fondo, testo = ["#3a2e12", ORO], "#151109", ORO_CHIARO
+        else:
+            strati, fondo, testo = ["#2a2210", ORO_SCURO], NERO, ORO_MEDIO
+        self._img = immagine_linguetta(self.w, self.h, self.raggio, strati, fondo)
+        self.delete("all")
+        self.create_image(0, 0, image=self._img, anchor="nw")
+        self.create_text(self.w / 2, self.h / 2 - 1, text=self.testo, font=self.font, fill=testo)
+
+
+class Pulsante(tk.Canvas):
+    """Pulsante arrotondato. Con 'variabile' e 'valore' funziona da selettore
+    esclusivo (come un radiobutton); con 'comando' è un pulsante normale."""
+
+    def __init__(self, genitore, testo, font, larghezza_min=0, variabile=None, valore=None,
+                 comando=None, stato="normal", raggio=8):
+        super().__init__(genitore, bg=NERO, highlightthickness=0, bd=0, cursor="hand2")
+        misura = tkfont.Font(root=genitore, font=font)
+        self.w = max(larghezza_min, misura.measure(testo) + 30)
+        self.h = misura.metrics("linespace") + 14
+        self.configure(width=self.w, height=self.h)
+        self.testo, self.font, self.raggio = testo, font, raggio
+        self.variabile, self.valore, self.comando = variabile, valore, comando
+        self.stato, self.sopra, self._img = stato, False, None
+        self.bind("<Enter>", lambda _e: self._hover(True))
+        self.bind("<Leave>", lambda _e: self._hover(False))
+        self.bind("<Button-1>", self._clic)
+        if variabile is not None:
+            variabile.trace_add("write", lambda *_: self._ridisegna())
+        self._ridisegna()
+
+    def config_stato(self, stato):
+        self.stato = stato
+        self.configure(cursor="hand2" if stato == "normal" else "arrow")
+        self._ridisegna()
+
+    def _hover(self, valore):
+        self.sopra = valore
+        self._ridisegna()
+
+    def _clic(self, _e):
+        if self.stato != "normal":
+            return
+        if self.variabile is not None:
+            self.variabile.set(self.valore)
+        if self.comando:
+            self.comando()
+
+    def _ridisegna(self):
+        selezionato = self.variabile is not None and self.variabile.get() == self.valore
+        if self.stato != "normal":
+            strati, fondo, testo = ["#1a160b", "#3a3220"], NERO, GRIGIO_DIS
+        elif selezionato:
+            strati, fondo, testo = ["#5e4b1e", ORO_CHIARO, "#a8873a"], ORO_FONDO, ORO_CHIARO
+        elif self.sopra:
+            strati, fondo, testo = ["#5e4b1e", ORO], "#151109", ORO_CHIARO
+        else:
+            strati, fondo, testo = ["#3a2e12", ORO_MEDIO], NERO, ORO
+        self._img = immagine_arrotondata(self.w, self.h, self.raggio, strati, fondo)
+        self.delete("all")
+        self.create_image(0, 0, image=self._img, anchor="nw")
+        self.create_text(self.w / 2, self.h / 2, text=self.testo, font=self.font, fill=testo)
+
+
+# ----------------------------------------------------------------------------
+# DISEGNO
+# ----------------------------------------------------------------------------
+def cerchio_su_faccia(faccia, u, v, r, scostamento, X, Y, Z, n=72):
+    """Punti 3D di un cerchio di raggio r centrato in (u, v) sulla faccia,
+    spostato verso l'esterno di 'scostamento' (es. lo spessore della flangia)."""
+    t = np.linspace(0, 2 * np.pi, n)
+    a, b = u + r * np.cos(t), v + r * np.sin(t)
+    if faccia == "fronte":
+        return np.column_stack([a, np.full(n, -scostamento), b])
+    if faccia == "retro":
+        return np.column_stack([a, np.full(n, Y + scostamento), b])
+    if faccia == "sx":
+        return np.column_stack([np.full(n, -scostamento), a, b])
+    if faccia == "dx":
+        return np.column_stack([np.full(n, X + scostamento), a, b])
+    if faccia == "sotto":
+        return np.column_stack([a, b, np.full(n, -scostamento)])
+    return np.column_stack([a, b, np.full(n, Z + scostamento)])
+
+
+def disegna_driver(ax, X, Y, Z, d, numero, cam):
+    """Flangia, foro/cono e parapolvere (o cupola) di un driver sulla sua faccia."""
+    f, u, v, _U, _V, _dist = faccia_driver(X, Y, Z, d["x"], d["y"], d["z"])
+    if np.dot(NORMALI[f], cam) <= 0:          # faccia non visibile
+        return
+    sp = d["sp"]
+
+    def disco(r, off, fc, ec, lw, z):
+        pc = Poly3DCollection([cerchio_su_faccia(f, u, v, r, off, X, Y, Z)],
+                              facecolors=fc, edgecolors=ec, linewidths=lw)
+        pc.set_zorder(z)
+        ax.add_collection3d(pc)
+
+    def anello(r, off, col, lw, z):
+        p = cerchio_su_faccia(f, u, v, r, off, X, Y, Z)
+        ax.plot(p[:, 0], p[:, 1], p[:, 2], color=col, linewidth=lw, zorder=z)
+
+    R_fl, R_foro = d["flangia"] / 2, d["foro"] / 2
+    if sp > 0:
+        anello(R_fl, 0, ORO_SCURO, 0.8, 20)                  # base della flangia
+    disco(R_fl, sp, "#2a2210", ORO, 1.3, 21)                  # flangia
+    if d["tipo"] == "Tweeter":
+        disco(R_foro * 0.9, sp + 0.1, "#15120b", ORO_MEDIO, 0.9, 22)
+        disco(R_foro * 0.5, sp + 0.2, "#c9a54e", ORO_CHIARO, 0.9, 23)   # cupola
+    else:
+        disco(R_foro * 0.92, sp + 0.1, "#14110a", ORO_MEDIO, 0.9, 22)    # cono
+        anello(R_foro * 0.68, sp + 0.15, "#5c4a1a", 0.8, 23)
+        disco(R_foro * 0.26, sp + 0.2, "#2b2418", ORO, 0.9, 24)         # parapolvere
+
+    # numero del driver accanto alla flangia, per riconoscerlo nelle linguette
+    p = cerchio_su_faccia(f, u, v, R_fl * 1.12, sp, X, Y, Z, n=8)[1]
+    ax.text(p[0], p[1], p[2], str(numero), color=ORO_CHIARO, fontsize=8, fontweight="bold",
+            zorder=30, ha="center", va="center",
+            bbox=dict(boxstyle="circle,pad=0.25", fc=NERO, ec=ORO, lw=1))
+
+
+def mesh_cassa_raccordata(X, Y, Z, r, n_arco=6, passo=22.0):
+    """Quadrilateri della cassa X*Y*Z con tutti gli spigoli raccordati di raggio r.
+    Ogni faccia del parallelepipedo viene suddivisa in una griglia (fitta vicino ai
+    bordi); poi ogni punto q viene "arrotondato": si prende il punto più vicino del
+    parallelepipedo interno ridotto di r e ci si sposta di r verso q. Sulle parti
+    piane non cambia nulla, vicino agli spigoli i punti finiscono sul raccordo."""
+    dim = np.array([X, Y, Z], dtype=float)
+    r = float(np.clip(r, 0, dim.min() / 2 * 0.98))
+
+    def coordinate(L):
+        fascia = np.linspace(0, r, n_arco + 1) if r > 0 else np.array([0.0])
+        centro = np.linspace(r, L - r, max(2, int((L - 2 * r) / passo) + 1))
+        return np.concatenate([fascia[:-1], centro, (L - fascia[::-1])[1:]])
+
+    quad, normali = [], []
+    for asse in range(3):
+        i, j = [q for q in range(3) if q != asse]
+        U, V = np.meshgrid(coordinate(dim[i]), coordinate(dim[j]), indexing="ij")
+        for lato in (0.0, dim[asse]):
+            q = np.zeros(U.shape + (3,))
+            q[..., i], q[..., j], q[..., asse] = U, V, lato
+            if r > 0:
+                interno = np.clip(q, r, dim - r)
+                d = q - interno
+                p = interno + r * d / np.linalg.norm(d, axis=-1, keepdims=True)
+            else:
+                p = q
+            qd = np.stack([p[:-1, :-1], p[1:, :-1], p[1:, 1:], p[:-1, 1:]], axis=2).reshape(-1, 4, 3)
+            quad.append(qd)
+    quad = np.concatenate(quad)
+
+    n = np.cross(quad[:, 2] - quad[:, 0], quad[:, 3] - quad[:, 1])
+    lung = np.linalg.norm(n, axis=1)
+    validi = lung > 1e-9
+    quad, n = quad[validi], n[validi] / lung[validi, None]
+    verso = np.sign(np.einsum("ij,ij->i", n, quad.mean(axis=1) - dim / 2))
+    n *= np.where(verso == 0, 1, verso)[:, None]
+    return quad, n
+
+
+def linee_spigoli(X, Y, Z, r, n_arco=8):
+    """Fili d'oro sulla mezzeria dei raccordi: 12 segmenti lungo gli spigoli più,
+    a ogni vertice, tre archi che si uniscono sulla diagonale dell'angolo.
+    Restituisce una lista di (punti Nx3, normali delle facce adiacenti)."""
+    h = np.array([X, Y, Z]) / 2
+    r = float(np.clip(r, 0, h.min() * 0.98))
+    linee = []
+    for asse in range(3):                       # segmenti dritti
+        i, j = [q for q in range(3) if q != asse]
+        for si in (-1, 1):
+            for sj in (-1, 1):
+                n1, n2 = np.zeros(3), np.zeros(3)
+                n1[i], n2[j] = si, sj
+                d = (n1 + n2) / np.sqrt(2)
+                base = h + n1 * (h - r) + n2 * (h - r) + r * d
+                p0, p1 = base.copy(), base.copy()
+                p0[asse], p1[asse] = r, 2 * h[asse] - r
+                linee.append((np.array([p0, p1]), [n1, n2]))
+    if r > 0:                                   # archi sugli 8 vertici
+        t = np.linspace(0, 1, n_arco)[:, None]
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                for sz in (-1, 1):
+                    s = np.array([sx, sy, sz], dtype=float)
+                    centro = h + s * (h - r)
+                    diag = s / np.sqrt(3)
+                    normali = [np.eye(3)[k] * s[k] for k in range(3)]
+                    for k in range(3):
+                        mezzo = s.copy(); mezzo[k] = 0
+                        mezzo /= np.linalg.norm(mezzo)
+                        direzioni = (1 - t) * mezzo + t * diag
+                        direzioni /= np.linalg.norm(direzioni, axis=1, keepdims=True)
+                        # l'arco prosegue lo spigolo tra le due facce diverse da k
+                        linee.append((centro + r * direzioni, [normali[q] for q in range(3) if q != k]))
+    return linee
+
+
+def disegna_cassa(ax, X, Y, Z, drivers=(), raggio=0.0):
+    """Cassa X*Y*Z avorio con spigoli raccordati (raggio) e i driver sulle facce."""
+    elev, azim = getattr(ax, "elev", 20), getattr(ax, "azim", -60)
+    ax.clear()
+    ax.computed_zorder = False
+
+    e, a = np.radians(elev), np.radians(azim)
+    cam = np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
+
+    # superficie della cassa con spigoli raccordati (un'unica collezione di
+    # quadrilateri: matplotlib li ordina da sola per profondità)
+    quad, normali = mesh_cassa_raccordata(X, Y, Z, raggio)
+    luce = np.array([-0.35, -0.75, 0.55])
+    luce /= np.linalg.norm(luce)
+    intensita = 0.55 + 0.45 * np.clip(normali @ luce, 0, 1)
+    avorio = np.array([0.94, 0.91, 0.85])
+    colori = intensita[:, None] * avorio
+    pc = Poly3DCollection(quad, facecolors=colori, edgecolors=colori, linewidths=0.8)
+    pc.set_zorder(1)
+    ax.add_collection3d(pc)
+
+    # filo d'oro lungo la mezzeria di ogni raccordo (solo spigoli visibili)
+    for punti, normali_facce in linee_spigoli(X, Y, Z, raggio):
+        if any(np.dot(nf, cam) > 0 for nf in normali_facce):
+            ax.plot(punti[:, 0], punti[:, 1], punti[:, 2], color=ORO, linewidth=1.4,
+                    zorder=2, solid_capstyle="round")
+
+    for numero, d in drivers:
+        disegna_driver(ax, X, Y, Z, d, numero, cam)
+
+    ax.set_xlim(0, X); ax.set_ylim(0, Y); ax.set_zlim(0, Z)
+    ax.set_box_aspect((X, Y, Z), zoom=0.8)
+    ax.set_xlabel("x", labelpad=-8); ax.set_ylabel("y", labelpad=-8); ax.set_zlabel("z", labelpad=-8)
+    ax.tick_params(labelsize=7, pad=-2, colors=ARGENTO_SC)
+
+    # sfondo nero: pannelli trasparenti, griglia e assi dorati tenui
+    for asse in (ax.xaxis, ax.yaxis, ax.zaxis):
+        asse.set_pane_color((0, 0, 0, 0))
+        asse.pane.set_edgecolor(ORO_SCURO)
+        asse.line.set_color(ORO_MEDIO)
+        asse._axinfo["grid"].update(color=(0.83, 0.69, 0.22, 0.12), linewidth=0.6)
+    ax.set_facecolor(NERO)
+    ax.view_init(elev=elev, azim=azim)
+
+
+def disegna_spettro(ax, fc1, fc2, modi):
+    """Asse delle frequenze (log) con le bande delle vie, i crossover e i modi."""
+    ax.clear()
+    ax.set_facecolor(NERO)
+    ax.set_xscale("log")
+    ax.set_xlim(20, 20000)
+    ax.set_ylim(0, 1)
+    ax.yaxis.set_major_locator(NullLocator())
+    for lato in ax.spines.values():
+        lato.set_visible(False)
+
+    # bande delle tre vie: sfumature scure di oro, bronzo e argento
+    ax.axvspan(20, fc1, color="#3d2f0c", alpha=0.9, lw=0)
+    ax.axvspan(fc1, fc2, color="#2a2418", alpha=0.9, lw=0)
+    ax.axvspan(fc2, 20000, color="#1c1f22", alpha=0.9, lw=0)
+    for x0, x1, nome in [(20, fc1, "WOOFER"), (fc1, fc2, "MEDIO"), (fc2, 20000, "TWEETER")]:
+        ax.text(np.sqrt(x0 * x1), 0.93, nome, ha="center", va="top", fontsize=8, color=ORO)
+
+    # crossover: filo chiaro con alone dorato; 1' in alto, 2' in basso
+    for fc in (fc1, fc2):
+        ax.axvline(fc, color=ORO_MEDIO, lw=5, alpha=0.35)
+        ax.axvline(fc, color=ORO_CHIARO, lw=1.4)
+    # etichette a distanza fissa in punti dal bordo, indipendente dall'altezza del grafico
+    ax.annotate("1'", (fc1, 1), xycoords=("data", "axes fraction"), xytext=(0, 4),
+                textcoords="offset points", ha="center", va="bottom", fontsize=11, color=ORO_CHIARO)
+    ax.annotate("2'", (fc2, 0), xycoords=("data", "axes fraction"), xytext=(0, -17),
+                textcoords="offset points", ha="center", va="top", fontsize=11, color=ORO_CHIARO)
+
+    for gruppo, frequenze in modi.items():
+        for f in frequenze:
+            if 20 <= f <= 20000:
+                ax.axvline(f, ymin=0.05, ymax=0.8, color=COLORI_MODI[gruppo], lw=1)
+
+    # riquadro del grafico con angoli arrotondati: tutto il contenuto viene
+    # ritagliato sulla sua forma. mutation_aspect = larghezza/altezza in pixel
+    # serve a rendere gli angoli circolari e non ellittici.
+    fig = ax.figure
+    h_px = fig.get_figheight() * fig.dpi
+    if h_px > 120:                                    # spazio fisso per 1', 2' e scritte
+        fig.subplots_adjust(top=1 - 28 / h_px, bottom=66 / h_px)
+    bb = ax.get_window_extent()
+    aspetto = bb.width / bb.height if bb.height > 0 else 3.0
+    raggio_px = 10
+    riquadro = FancyBboxPatch((0, 0), 1, 1, transform=ax.transAxes,
+                              boxstyle=f"round,pad=0,rounding_size={raggio_px / max(bb.width, 1):.5f}",
+                              mutation_aspect=aspetto, facecolor="none",
+                              edgecolor=ORO_MEDIO, linewidth=1.2, zorder=5, clip_on=False)
+    ax.add_patch(riquadro)
+    for artista in ax.patches + ax.lines:
+        if artista is not riquadro:
+            artista.set_clip_path(riquadro)
+
+    tacche = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]
+    ax.xaxis.set_major_locator(FixedLocator(tacche))
+    ax.xaxis.set_minor_locator(NullLocator())
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda f, _: f"{f/1000:g}k" if f >= 1000 else f"{f:g}"))
+    ax.tick_params(axis="x", labelsize=8, colors=ARGENTO, length=3)
+    for et in ax.get_xticklabels():
+        et.set_fontfamily("sans-serif")
+    ax.set_xlabel("FREQUENZA [Hz]", fontsize=8, labelpad=20, color=ORO)
+
+
+# ----------------------------------------------------------------------------
+# APPLICAZIONE
+# ----------------------------------------------------------------------------
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("Monitor FDM – Previsione modi e STL")
+        self.geometry("1400x820")
+        self.minsize(1320, 780)
+        self.configure(bg=NERO)
+
+        ft = primo_font_disponibile(self, FONT_TITOLI)
+        fn = primo_font_disponibile(self, FONT_NUMERI)
+        self.f_etichetta = (ft, 11)
+        self.f_titolo = (ft, 12, "bold")
+        self.f_numero = (fn, 11)
+        self.f_risultato = (fn, 12, "bold")
+        self.f_pulsante = (ft, 10, "bold")
+        self.f_piccolo = (ft, 9, "bold")
+
+        self.v = {k: tk.StringVar(value=f"{val:g}") for k, val in DEFAULT.items()}
+        self.materiale = tk.StringVar(value="PETG")
+        self.tipo_infill = tk.StringVar(value=TIPI_INFILL[0])
+        self.risultati = {k: tk.StringVar(value="—") for k in COLORI_MODI}
+        self.volume = tk.StringVar(value="—")
+        self.stato = tk.StringVar(value="")
+        self.modi = {k: [] for k in COLORI_MODI}
+
+        # driver: un set di variabili per ognuno dei MAX_DRIVER possibili
+        self.n_driver = tk.IntVar(value=N_DRIVER_DEFAULT)
+        self.driver_vars = []
+        for d in DRIVER_DEFAULT[:MAX_DRIVER]:
+            dv = {"tipo": tk.StringVar(value=d["tipo"])}
+            dv.update({k: tk.StringVar(value=f"{d[k]:g}") for k in CAMPI_DRIVER})
+            self.driver_vars.append(dv)
+        self.driver_corrente = 0
+
+        self._costruisci()
+        self._aggiornamento_pendente = None
+        variabili = list(self.v.values()) + [self.materiale, self.tipo_infill, self.n_driver]
+        for dv in self.driver_vars:
+            variabili += list(dv.values())
+            dv["tipo"].trace_add("write", lambda *_: self.after_idle(self._ricostruisci_linguette))
+        for var in variabili:
+            var.trace_add("write", lambda *_: self._programma_aggiornamento())
+        self.aggiorna()
+        barra_titolo_scura(self)
+
+    # ---------------------------------------------------- mattoncini grafici
+    def _frame(self, genitore, **kw):
+        return tk.Frame(genitore, bg=NERO, **kw)
+
+    def _etichetta(self, genitore, testo, **kw):
+        kw.setdefault("font", self.f_etichetta)
+        return tk.Label(genitore, text=testo, bg=NERO, fg=ORO, **kw)
+
+    def _valore(self, genitore, variabile, **kw):
+        kw.setdefault("font", self.f_risultato)
+        return tk.Label(genitore, textvariable=variabile, bg=NERO, fg=ARGENTO, **kw)
+
+    def _entry(self, genitore, chiave, larghezza=8):
+        return Campo(genitore, self.v[chiave], larghezza, self.f_numero)
+
+    def _pulsante(self, genitore, testo, variabile, larghezza_px):
+        return Pulsante(genitore, testo, self.f_pulsante, larghezza_px, variabile=variabile, valore=testo)
+
+    def _campo(self, genitore, riga, etichetta, chiave, unita):
+        self._etichetta(genitore, etichetta).grid(row=riga, column=0, sticky="w", pady=4)
+        e = self._entry(genitore, chiave)
+        e.grid(row=riga, column=1, sticky="w", pady=4)
+        self._etichetta(genitore, unita).grid(row=riga, column=2, sticky="w", padx=(6, 0))
+        return e
+
+    # ---------------------------------------------------------------- layout
+    def _costruisci(self):
+        principale = self._frame(self)
+        principale.pack(fill="both", expand=True, padx=14, pady=14)
+        principale.columnconfigure(0, weight=3, uniform="col")
+        principale.columnconfigure(1, weight=2, uniform="col")
+        principale.rowconfigure(0, weight=1)
+
+        sx, dx = self._frame(principale), self._frame(principale)
+        sx.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        dx.grid(row=0, column=1, sticky="nsew", padx=(12, 0))
+        self._colonna_sinistra(sx)
+        self._colonna_destra(dx)
+
+        basso = self._frame(principale)
+        basso.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        self.etichetta_stato = tk.Label(basso, textvariable=self.stato, bg=NERO, fg=ROSSO_ERR,
+                                        font=self.f_numero, wraplength=850, justify="left")
+        self.etichetta_stato.pack(side="left")
+        Pulsante(basso, "ESPORTA STL", self.f_pulsante, stato="disabled").pack(side="right")
+        Pulsante(basso, "CALCOLA MODI", self.f_pulsante, stato="disabled").pack(side="right", padx=8)
+
+    def _colonna_sinistra(self, f):
+        f.rowconfigure(0, weight=1)
+        f.columnconfigure(0, weight=1)
+
+        cornice = Cornice(f)
+        interno = cornice.interno
+        cornice.grid(row=0, column=0, sticky="nsew")
+        self.fig3d = Figure(figsize=(5, 4), dpi=100, facecolor=NERO)
+        self.fig3d.subplots_adjust(0, 0, 1, 1)
+        self.ax3d = self.fig3d.add_subplot(projection="3d")
+        self.canvas3d = FigureCanvasTkAgg(self.fig3d, master=interno)
+        w = self.canvas3d.get_tk_widget()
+        w.configure(bg=NERO, highlightthickness=0)
+        w.pack(fill="both", expand=True)
+        self.canvas3d.mpl_connect("button_release_event", lambda _e: self.aggiorna())
+
+        sotto = self._frame(f)
+        sotto.grid(row=1, column=0, sticky="ew", pady=(14, 0))
+        par = self._frame(sotto)
+        par.pack(side="left", anchor="n", padx=(4, 0))
+        drv = self._frame(sotto)
+        drv.pack(side="right", anchor="n")
+        self._pannello_driver(drv)
+
+        self._etichetta(par, "Dimensioni").grid(row=0, column=0, sticky="w", pady=4)
+        riga_dim = self._frame(par)
+        riga_dim.grid(row=0, column=1, columnspan=3, sticky="w")
+        for i, k in enumerate(["Z", "Y", "X"]):
+            self._etichetta(riga_dim, f"{k}").grid(row=0, column=2 * i, padx=(0 if i == 0 else 10, 4))
+            self._entry(riga_dim, k, 4).grid(row=0, column=2 * i + 1)
+        self._etichetta(riga_dim, "mm").grid(row=0, column=6, padx=(6, 0))
+
+        self._campo(par, 1, "Spessore muri", "spessore", "mm")
+
+        self._etichetta(par, "Tipo infill").grid(row=2, column=0, sticky="w", pady=4)
+        riga_inf = self._frame(par)
+        riga_inf.grid(row=2, column=1, columnspan=3, sticky="w")
+        self.bottoni_infill = []
+        for t in TIPI_INFILL:
+            b = self._pulsante(riga_inf, t, self.tipo_infill, 90)
+            b.pack(side="left", padx=(0, 8))
+            self.bottoni_infill.append(b)
+
+        self.campo_infill = self._campo(par, 3, "% infill", "infill", "%")
+        self._campo(par, 4, "Raccordo bordi", "raccordo", "mm")
+        par.columnconfigure(0, minsize=135)
+
+    # ------------------------------------------------------ pannello driver
+    def _pannello_driver(self, genitore):
+        """Micro-menu a fogli: un foglio (linguetta) per ogni driver."""
+        cornice = Cornice(genitore, raggio=12, margine=2, adatta=True)
+        cornice.pack(anchor="w")
+        self.form_driver = cornice.interno
+        self.barra_linguette = self._frame(genitore)
+        self.barra_linguette.pack(anchor="w", padx=12)
+        self._ricostruisci_driver()
+
+    def _cambia_numero_driver(self, delta):
+        n = max(1, min(MAX_DRIVER, self.n_driver.get() + delta))
+        self.n_driver.set(n)
+        self.driver_corrente = min(self.driver_corrente, n - 1)
+        self.after_idle(self._ricostruisci_driver)
+
+    def _seleziona_driver(self, i):
+        self.driver_corrente = i
+        self.after_idle(self._ricostruisci_driver)
+
+    def _ricostruisci_driver(self):
+        f = self.form_driver
+        for w in f.winfo_children():
+            w.destroy()
+        dv = self.driver_vars[self.driver_corrente]
+
+        # intestazione: titolo + numero di driver (− n +)
+        testa = self._frame(f)
+        testa.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        self._etichetta(testa, "DRIVER", font=self.f_titolo).pack(side="left")
+        Pulsante(testa, "+", self.f_pulsante, 30, comando=lambda: self._cambia_numero_driver(+1),
+                 stato="normal" if self.n_driver.get() < MAX_DRIVER else "disabled").pack(side="right")
+        tk.Label(testa, text=str(self.n_driver.get()), bg=NERO, fg=ARGENTO,
+                 font=self.f_risultato, width=2).pack(side="right")
+        Pulsante(testa, "−", self.f_pulsante, 30, comando=lambda: self._cambia_numero_driver(-1),
+                 stato="normal" if self.n_driver.get() > 1 else "disabled").pack(side="right")
+        self._etichetta(testa, "N°").pack(side="right", padx=(0, 6))
+
+        self._etichetta(f, "Tipo").grid(row=1, column=0, sticky="w", pady=3)
+        riga = self._frame(f)
+        riga.grid(row=1, column=1, sticky="w")
+        for t in TIPI_DRIVER:
+            Pulsante(riga, t, self.f_piccolo, 66, variabile=dv["tipo"], valore=t).pack(side="left", padx=(0, 4))
+
+        self._etichetta(f, "Centro").grid(row=2, column=0, sticky="w", pady=3)
+        riga = self._frame(f)
+        riga.grid(row=2, column=1, sticky="w")
+        for i, k in enumerate(["x", "y", "z"]):
+            self._etichetta(riga, k).pack(side="left", padx=(0 if i == 0 else 6, 3))
+            Campo(riga, dv[k], 4, self.f_numero).pack(side="left")
+
+        for r, (k, nome) in enumerate([("foro", "Ø foro"), ("flangia", "Ø flangia"),
+                                       ("sp", "Sp. flangia")], start=3):
+            self._etichetta(f, nome).grid(row=r, column=0, sticky="w", pady=3)
+            riga = self._frame(f)
+            riga.grid(row=r, column=1, sticky="w")
+            Campo(riga, dv[k], 5, self.f_numero).pack(side="left")
+            self._etichetta(riga, "mm").pack(side="left", padx=(6, 0))
+        f.columnconfigure(0, minsize=90)
+
+        self._ricostruisci_linguette()
+
+    def _ricostruisci_linguette(self):
+        for w in self.barra_linguette.winfo_children():
+            w.destroy()
+        for i in range(self.n_driver.get()):
+            testo = f"{i + 1} · {self.driver_vars[i]['tipo'].get()}"
+            Linguetta(self.barra_linguette, testo, self.f_piccolo, i == self.driver_corrente,
+                      lambda i=i: self._seleziona_driver(i)).pack(side="left", padx=(0, 2))
+
+    def leggi_driver(self, X, Y, Z, raccordo=0.0):
+        """Driver attivi come numeri + lista di errori e avvisi."""
+        drivers, err, avvisi = [], [], []
+        for i in range(self.n_driver.get()):
+            dv = self.driver_vars[i]
+            try:
+                d = {k: leggi_numero(dv[k].get()) for k in CAMPI_DRIVER}
+            except ValueError:
+                err.append(f"driver {i + 1}: valore non valido")
+                continue
+            d["tipo"] = dv["tipo"].get()
+            if d["foro"] <= 0 or d["flangia"] <= d["foro"] or d["sp"] < 0:
+                err.append(f"driver {i + 1}: serve 0 < Ø foro < Ø flangia e spessore ≥ 0")
+                continue
+            f, u, v, U, V, dist = faccia_driver(X, Y, Z, d["x"], d["y"], d["z"])
+            R_fl = d["flangia"] / 2
+            if dist > 0.5:
+                avvisi.append(f"driver {i + 1}: centro non su una faccia (messo su '{f}')")
+            # la flangia deve appoggiare sulla parte piana, cioè dentro i raccordi
+            rc = max(raccordo, 0.0)
+            if u - R_fl < 0 or u + R_fl > U or v - R_fl < 0 or v + R_fl > V:
+                avvisi.append(f"driver {i + 1}: flangia fuori dal pannello")
+            elif u - R_fl < rc or u + R_fl > U - rc or v - R_fl < rc or v + R_fl > V - rc:
+                avvisi.append(f"driver {i + 1}: flangia sopra il raccordo dei bordi")
+            d["_faccia"], d["_uv"] = f, (u, v)
+            drivers.append((i + 1, d))
+        # flange che si sovrappongono sulla stessa faccia
+        for a in range(len(drivers)):
+            for b in range(a + 1, len(drivers)):
+                (na, da), (nb, db) = drivers[a], drivers[b]
+                if da["_faccia"] == db["_faccia"]:
+                    distanza = np.hypot(da["_uv"][0] - db["_uv"][0], da["_uv"][1] - db["_uv"][1])
+                    if distanza < (da["flangia"] + db["flangia"]) / 2:
+                        avvisi.append(f"flange {na} e {nb} sovrapposte")
+        return drivers, err, avvisi
+
+    def _colonna_destra(self, f):
+        f.columnconfigure(0, weight=1)
+
+        alto = self._frame(f)
+        alto.grid(row=0, column=0, sticky="ew")
+        self._etichetta(alto, "Materiale").grid(row=0, column=0, sticky="nw", pady=4)
+        griglia = self._frame(alto)
+        griglia.grid(row=0, column=1, sticky="w", padx=12)
+        for i, nome in enumerate(MATERIALI):
+            self._pulsante(griglia, nome, self.materiale, 110).grid(
+                row=i // 2, column=i % 2, padx=4, pady=4)
+
+        xo = self._frame(f)
+        xo.grid(row=1, column=0, sticky="ew", pady=(12, 0))
+        self._etichetta(xo, "Crossover").grid(row=0, column=0, sticky="nw", pady=6)
+        cornice = Cornice(xo, raggio=12, margine=4, adatta=True)
+        box = cornice.interno
+        cornice.grid(row=0, column=1, sticky="w", padx=12)
+        for r, (k, nome) in enumerate([("fc1", "1"), ("fc2", "2")]):
+            self._etichetta(box, nome).grid(row=r, column=0, sticky="w", padx=(0, 8))
+            self._entry(box, k, 8).grid(row=r, column=1, pady=3)
+            self._etichetta(box, "Hz").grid(row=r, column=2, padx=(6, 0))
+        alto.columnconfigure(0, minsize=110)
+        xo.columnconfigure(0, minsize=110)
+
+        cornice = Cornice(f)
+        interno = cornice.interno
+        cornice.grid(row=2, column=0, sticky="nsew", pady=(14, 0))
+        f.rowconfigure(2, weight=1)
+        self.figf = Figure(figsize=(5, 2.2), dpi=100, facecolor=NERO)
+        self.figf.subplots_adjust(left=0.03, right=0.97, top=0.88, bottom=0.32)
+        self.axf = self.figf.add_subplot()
+        self.canvasf = FigureCanvasTkAgg(self.figf, master=interno)
+        w = self.canvasf.get_tk_widget()
+        w.configure(bg=NERO, highlightthickness=0)
+        w.pack(fill="both", expand=True)
+        # al ridimensionamento ridisegna, così gli angoli restano circolari
+        self.canvasf.mpl_connect("resize_event", lambda _e: self._ridisegna_spettro())
+
+        ris = self._frame(f)
+        ris.grid(row=3, column=0, sticky="ew", padx=4, pady=(14, 0))
+        self._etichetta(ris, "MODI NATURALI PANNELLI", font=self.f_titolo).grid(
+            row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
+        for r, gruppo in enumerate(COLORI_MODI, start=1):
+            tk.Label(ris, text="◆", bg=NERO, fg=COLORI_MODI[gruppo]).grid(row=r, column=0, sticky="w")
+            self._etichetta(ris, gruppo).grid(row=r, column=1, sticky="w", padx=(6, 24))
+            self._valore(ris, self.risultati[gruppo]).grid(row=r, column=2, sticky="e")
+            self._etichetta(ris, "Hz").grid(row=r, column=3, sticky="w", padx=(6, 0))
+        self._etichetta(ris, "Volume interno").grid(row=4, column=1, sticky="w", padx=(6, 24), pady=(10, 0))
+        self._valore(ris, self.volume).grid(row=4, column=2, sticky="e", pady=(10, 0))
+        self._etichetta(ris, "L").grid(row=4, column=3, sticky="w", padx=(6, 0), pady=(10, 0))
+
+    # ---------------------------------------------------------- aggiornamento
+    def _programma_aggiornamento(self):
+        # aspetta 300 ms dall'ultima modifica, così non ridisegna a ogni tasto
+        if self._aggiornamento_pendente:
+            self.after_cancel(self._aggiornamento_pendente)
+        self._aggiornamento_pendente = self.after(300, self.aggiorna)
+
+    def leggi_parametri(self):
+        """Legge e controlla i campi. Restituisce (dizionario, lista errori)."""
+        p, err = {}, []
+        for k in DEFAULT:
+            try:
+                p[k] = leggi_numero(self.v[k].get())
+            except ValueError:
+                err.append(f"valore non valido in '{k}'")
+        if err:
+            return None, err
+        if min(p["X"], p["Y"], p["Z"]) <= 0:
+            err.append("le dimensioni devono essere positive")
+        if p["spessore"] <= 0 or 2 * p["spessore"] >= min(p["X"], p["Y"], p["Z"]):
+            err.append("spessore muri non compatibile con le dimensioni")
+        if not 0 <= p["infill"] <= 100:
+            err.append("% infill tra 0 e 100")
+        if p["raccordo"] < 0 or p["raccordo"] > min(p["X"], p["Y"], p["Z"]) / 2:
+            err.append("raccordo bordi troppo grande")
+        if not 20 <= p["fc1"] < p["fc2"] <= 20000:
+            err.append("crossover: serve 20 ≤ 1 < 2 ≤ 20000 Hz")
+        p["materiale"] = self.materiale.get()
+        p["tipo_infill"] = self.tipo_infill.get()
+        return p, err
+
+    def aggiorna(self):
+        self._aggiornamento_pendente = None
+
+        attivo = MATERIALI[self.materiale.get()]["stampabile"]
+        for b in self.bottoni_infill:
+            b.config_stato("normal" if attivo else "disabled")
+        self.campo_infill.imposta_attivo(attivo)
+
+        p, err = self.leggi_parametri()
+        if p is None or err:
+            self.etichetta_stato.config(fg=ROSSO_ERR)
+            self.stato.set("  ◆  ".join(err))
+            return
+
+        drivers, err_d, avvisi = self.leggi_driver(p["X"], p["Y"], p["Z"], p["raccordo"])
+        self.etichetta_stato.config(fg=ROSSO_ERR if err_d else "#e0a050")
+        self.stato.set("  ◆  ".join(err_d + avvisi))
+
+        t = p["spessore"]
+        vol_l = (p["X"] - 2 * t) * (p["Y"] - 2 * t) * (p["Z"] - 2 * t) / 1e6
+        self.volume.set(f"{vol_l:.2f}")
+
+        # PUNTO DI AGGANCIO 1: qui verrà chiamato il calcolo dei modi dei pannelli,
+        # che riempirà self.modi = {"Laterali": [...], "Sopra/Sotto": [...], "Fronte/Retro": [...]}
+        for gruppo, freq in self.modi.items():
+            self.risultati[gruppo].set(f"{freq[0]:.0f}" if freq else "—")
+
+        disegna_cassa(self.ax3d, p["X"], p["Y"], p["Z"], drivers, p["raccordo"])
+        self.canvas3d.draw_idle()
+        self._crossover = (p["fc1"], p["fc2"])
+        self._ridisegna_spettro()
+
+    def _ridisegna_spettro(self):
+        if getattr(self, "_crossover", None):
+            disegna_spettro(self.axf, *self._crossover, self.modi)
+            self.canvasf.draw_idle()
+
+    # PUNTO DI AGGANCIO 2: export STL (fase successiva, collegato al bottone "ESPORTA STL")
+
+
+if __name__ == "__main__":
+    App().mainloop()
