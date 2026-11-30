@@ -794,7 +794,9 @@ def parametri_giroide(densita, w):
 
 
 def materiale_infill(P, tipo, densita, w):
-    """True dove c'è materiale dell'infill (stampa con l'asse z verso l'alto)."""
+    """True dove c'è materiale dell'infill. P sono coordinate locali del pannello
+    (u, v nel piano, n nello spessore): il Grid ha pareti perpendicolari al pannello
+    a ±45° nel suo piano, il Gyroid è il giroide nelle stesse coordinate."""
     if densita <= 0:
         return np.zeros(P.shape[:-1], dtype=bool)
     if densita >= 0.98:
@@ -842,26 +844,41 @@ _CACHE_TAGLI = {}
 ARIA, PIENO, INFILL, VUOTO = 0, 1, 2, 3       # classi di un punto del materiale
 
 
+def coordinate_pannello(geo, P):
+    """Coordinate locali di ogni punto nel pannello a cui appartiene: (u, v) nel
+    piano del pannello, n nello spessore (0 sulla faccia esterna). Così l'infill
+    è identico su tutti i pannelli, come se ognuno fosse stampato steso.
+    Restituisce (array (M, 3) con u, v, n; indice del pannello)."""
+    dim = geo["dim"]
+    facce = list(NORMALI)
+    prof = np.stack([P[:, ASSI_FACCIA[f][0]] if f in ("fronte", "sx", "sotto")
+                     else dim[ASSI_FACCIA[f][0]] - P[:, ASSI_FACCIA[f][0]] for f in facce], axis=1)
+    pannello = prof.argmin(axis=1)                 # a quale pannello appartiene il punto
+    locali = np.zeros_like(P)
+    for j, f in enumerate(facce):
+        sel = pannello == j
+        _a, iu, iv = ASSI_FACCIA[f]
+        locali[sel, 0], locali[sel, 1], locali[sel, 2] = P[sel, iu], P[sel, iv], prof[sel, j]
+    return locali, pannello
+
+
 def materiale_celle(geo, P):
     """Infill "Celle": il nucleo di ogni pannello è vuoto e diviso in celle quadrate
     da costole perpendicolari al pannello, spesse quanto la linea infill. Le costole
     sono distribuite in modo uniforme tra le facce interne delle pareti adiacenti
     (passo il più vicino possibile a quello scelto)."""
     dim, t, w, s = geo["dim"], geo["t"], geo["linea"], geo["cella"]
-    facce = list(NORMALI)
-    prof = np.stack([P[:, ASSI_FACCIA[f][0]] if f in ("fronte", "sx", "sotto")
-                     else dim[ASSI_FACCIA[f][0]] - P[:, ASSI_FACCIA[f][0]] for f in facce], axis=1)
-    pannello = prof.argmin(axis=1)                 # a quale pannello appartiene il punto
+    locali, pannello = coordinate_pannello(geo, P)
     materiale = np.zeros(len(P), dtype=bool)
-    for j, f in enumerate(facce):
+    for j, f in enumerate(NORMALI):
         sel = pannello == j
         if not sel.any():
             continue
         _a, iu, iv = ASSI_FACCIA[f]
-        for q in (iu, iv):                         # costole nelle due direzioni del pannello
+        for col, q in ((0, iu), (1, iv)):          # costole nelle due direzioni del pannello
             campata = dim[q] - 2 * t
             passo = campata / max(1, round(campata / s))
-            coord = P[sel, q] - t
+            coord = locali[sel, col] - t
             dist = np.abs(coord - passo * np.round(coord / passo))
             materiale[np.flatnonzero(sel)[dist < w / 2]] = True
     return materiale
@@ -900,7 +917,9 @@ def classifica_punti(geo, P):
         if geo["tipo_infill"] == "Celle":
             materiale[nucleo] = materiale_celle(geo, P[nucleo])
         else:
-            materiale[nucleo] = materiale_infill(P[nucleo], geo["tipo_infill"], geo["infill"] / 100, geo["linea"])
+            # Grid e Gyroid nelle coordinate del pannello: stesso disegno su ogni pannello
+            locali, _ = coordinate_pannello(geo, P[nucleo])
+            materiale[nucleo] = materiale_infill(locali, geo["tipo_infill"], geo["infill"] / 100, geo["linea"])
         classi[nucleo] = VUOTO
         classi[materiale] = INFILL
         classi[pieno] = PIENO
