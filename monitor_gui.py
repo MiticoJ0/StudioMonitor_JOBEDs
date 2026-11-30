@@ -1404,7 +1404,8 @@ def disegna_spettro(ax, fc1, fc2, modi):
 #  - pannelli divisi in campi dai rinforzi (linee di appoggio)
 # ----------------------------------------------------------------------------
 C_ARIA = 343.0                      # velocità del suono nell'aria [m/s]
-VINCOLI = ["Appoggiati", "Incastrati"]
+VINCOLI = ["Incastrati", "Appoggiati"]
+METODI = ["Rayleigh", "Differenze finite"]
 COLORI_ALTRI = {"Aria interna": "#b388ff", "Porta reflex": "#ffb74d"}
 
 
@@ -1515,6 +1516,112 @@ def fattore_fori(a, b, fori, m, n, nu, vincolo, ms, N=90):
     return float(np.sqrt(U / T)) if T > 0 else 1.0
 
 
+_CACHE_FD = {}
+
+
+def modi_piastra_fd(a, b, D, ms, vincolo="Incastrati", dischi=(), n_modi=12, n_lato=30):
+    """Modi di una piastra rettangolare a × b [m] con differenze finite.
+    Equazione di Kirchhoff  D ∇⁴w = ω² m'' w  su griglia regolare: stencil a 13
+    punti del bilaplaciano; bordo con w = 0 e nodo fantasma speculare (incastro:
+    w_fantasma = +w, pendenza nulla) o antisimmetrico (appoggio: -w, momento nullo).
+    I driver sono dischi RIGIDI grandi quanto la flangia: i nodi al loro interno
+    seguono un moto rigido w = w0 + θu (u - uc) + θv (v - vc); la massa del driver
+    si aggiunge a w0 e la sua inerzia (disco, M r²/4) alle rotazioni. Dentro il
+    foro la piastra non ha massa.
+    dischi: lista di (uc, vc, raggio foro, raggio flangia, massa) [m, kg].
+    Restituisce lista ordinata di (f [Hz], numero del modo)."""
+    chiave = (round(a, 5), round(b, 5), round(D, 6), round(ms, 6), vincolo,
+              tuple(tuple(round(x, 5) for x in d) for d in dischi), n_modi, n_lato)
+    if chiave in _CACHE_FD:
+        return _CACHE_FD[chiave]
+    nx = max(8, int(round(n_lato * a / max(a, b))))
+    ny = max(8, int(round(n_lato * b / max(a, b))))
+    hx, hy = a / nx, b / ny
+    Ni, Nj = nx - 1, ny - 1
+    n = Ni * Nj
+    segno = 1.0 if vincolo == "Incastrati" else -1.0
+
+    def nodo(i, j):
+        """Indice e fattore del nodo (i, j), con bordi (w = 0) e nodi fantasma."""
+        f = 1.0
+        if i == -1:
+            i, f = 1, f * segno
+        elif i == nx + 1:
+            i, f = nx - 1, f * segno
+        if j == -1:
+            j, f = 1, f * segno
+        elif j == ny + 1:
+            j, f = ny - 1, f * segno
+        if i <= 0 or i >= nx or j <= 0 or j >= ny:
+            return None
+        return (i - 1) * Nj + (j - 1), f
+
+    cx, cy, cxy = 1 / hx ** 4, 1 / hy ** 4, 2 / (hx * hx * hy * hy)
+    stencil = [(-2, 0, cx), (-1, 0, -4 * cx - 2 * cxy), (1, 0, -4 * cx - 2 * cxy), (2, 0, cx),
+               (0, -2, cy), (0, -1, -4 * cy - 2 * cxy), (0, 1, -4 * cy - 2 * cxy), (0, 2, cy),
+               (1, 1, cxy), (1, -1, cxy), (-1, 1, cxy), (-1, -1, cxy),
+               (0, 0, 6 * cx + 6 * cy + 4 * cxy)]
+    L = np.zeros((n, n))
+    for i in range(1, nx):
+        for j in range(1, ny):
+            r = (i - 1) * Nj + (j - 1)
+            for di, dj, c in stencil:
+                q = nodo(i + di, j + dj)
+                if q is not None:
+                    L[r, q[0]] += c * q[1]
+    A = hx * hy
+    K = D * A * (L + L.T) / 2                                  # energia di deformazione
+    u = np.repeat(np.arange(1, nx) * hx, Nj)
+    v = np.tile(np.arange(1, ny) * hy, Ni)
+    massa_nodi = np.full(n, ms * A)
+
+    # trasformazione per i dischi rigidi: q = [nodi liberi, (w0, θu, θv) per disco]
+    vincolato = np.full(n, -1)
+    masse_puntuali = []
+    dischi_rigidi = []
+    for uc, vc, r_foro, r_fl, M in dischi:
+        d2 = (u - uc) ** 2 + (v - vc) ** 2
+        dentro = (d2 <= r_fl ** 2) & (vincolato < 0)
+        if dentro.sum() < 4:
+            # disco più piccolo della maglia: solo massa sul nodo più vicino
+            masse_puntuali.append((int(np.argmin(d2)), M))
+            continue
+        vincolato[dentro] = len(dischi_rigidi)
+        massa_nodi[d2 < r_foro ** 2] = 0.0                        # foro: niente piastra
+        dischi_rigidi.append((uc, vc, r_foro, r_fl, M))
+    for i_nodo, M in masse_puntuali:
+        massa_nodi[i_nodo] += M
+    dischi = dischi_rigidi
+    liberi = np.flatnonzero(vincolato < 0)
+    T = np.zeros((n, len(liberi) + 3 * len(dischi)))
+    T[liberi, np.arange(len(liberi))] = 1.0
+    for k, (uc, vc, _rf, _rfl, _M) in enumerate(dischi):
+        idx = np.flatnonzero(vincolato == k)
+        c0 = len(liberi) + 3 * k
+        T[idx, c0], T[idx, c0 + 1], T[idx, c0 + 2] = 1.0, u[idx] - uc, v[idx] - vc
+    Kr = T.T @ K @ T
+    Mr = T.T @ (massa_nodi[:, None] * T)
+    for k, (_uc, _vc, _rf, r_fl, M) in enumerate(dischi):
+        c0 = len(liberi) + 3 * k
+        Mr[c0, c0] += M
+        I = M * r_fl ** 2 / 4
+        Mr[c0 + 1, c0 + 1] += I
+        Mr[c0 + 2, c0 + 2] += I
+    # gradi di libertà senza massa (disco fuori griglia o vuoto): piccola massa di sicurezza
+    diag = np.diag(Mr).copy()
+    Mr[np.diag_indices_from(Mr)] = np.where(diag <= 0, ms * A * 1e-3, diag)
+    # problema agli autovalori generalizzato K q = ω² M q (Cholesky di M)
+    C = np.linalg.cholesky(Mr)
+    Ci = np.linalg.inv(C)
+    autovalori = np.linalg.eigvalsh(Ci @ Kr @ Ci.T)
+    f = np.sqrt(np.clip(autovalori, 0, None)) / (2 * np.pi)
+    risultato = [(fi, k + 1) for k, fi in enumerate(np.sort(f)[:n_modi])]
+    if len(_CACHE_FD) > 200:
+        _CACHE_FD.clear()
+    _CACHE_FD[chiave] = risultato
+    return risultato
+
+
 def modi_aria(Lx, Ly, Lz, n_max=4):
     """Modi acustici dell'aria in una scatola rigida [m]: f = c/2 √((nx/Lx)² + (ny/Ly)² + (nz/Lz)²)."""
     modi = []
@@ -1592,6 +1699,14 @@ def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None):
                     campo = f" campo {i + 1}·{j + 1}" if multipli else ""
                     fori_campo = [((u - a0) / 1000, (v - b0) / 1000, r / 1000, rf / 1000, M)
                                   for u, v, r, rf, M in fori]
+                    if p.get("metodo") == "Differenze finite":
+                        # driver come dischi rigidi con la loro massa (solo quelli nel campo)
+                        dentro = [d for d in fori_campo if -d[3] < d[0] < a + d[3] and -d[3] < d[1] < b + d[3]]
+                        extra = " con driver rigidi" if dentro else ""
+                        for f, k in modi_piastra_fd(a, b, D, ms, p["vincolo"], dentro):
+                            modi.append((f, f"{etichetta_faccia}{campo}{extra} (FD modo {k}) "
+                                            f"{a * 1000:.0f}×{b * 1000:.0f} mm"))
+                        continue
                     for f, m, n in modi_piastra(a, b, D, ms, p["nu"], p["vincolo"]):
                         if fori_campo:
                             f *= fattore_fori(a, b, fori_campo, m, n, p["nu"], p["vincolo"], ms)
@@ -1652,6 +1767,7 @@ class App(tk.Tk):
         self.tipo_infill = tk.StringVar(value=TIPI_INFILL[0])
         self.risultati = {k: tk.StringVar(value="—") for k in list(COLORI_MODI) + list(COLORI_ALTRI)}
         self.vincolo = tk.StringVar(value=VINCOLI[0])
+        self.metodo = tk.StringVar(value=METODI[0])
         self.avvisi_crossover = tk.StringVar(value="")
         self._ultimi_modi = None
         self.volume = tk.StringVar(value="—")
@@ -1700,7 +1816,7 @@ class App(tk.Tk):
             variabili += list(dv.values())
             dv["tipo"].trace_add("write", lambda *_: self.after_idle(self._ricostruisci_linguette))
             dv["camera"].trace_add("write", lambda *_: self.after_idle(self._aggiorna_campi_camera))
-        variabili += [self.colore, self.vincolo]
+        variabili += [self.colore, self.vincolo, self.metodo]
         self.materiale.trace_add("write", lambda *_: self._proprieta_materiale())
         for var in variabili:
             var.trace_add("write", lambda *_: self._programma_aggiornamento())
@@ -1783,6 +1899,7 @@ class App(tk.Tk):
             "driver": [{k: var.get() for k, var in dv.items()} for dv in self.driver_vars],
             "colore": self.colore.get(),
             "vincolo": self.vincolo.get(),
+            "metodo": self.metodo.get(),
             "pannelli_custom": {f: {k: var.get() for k, var in cv.items()} for f, cv in self.custom.items()},
             "rinforzi": [{k: var.get() for k, var in rv.items() if not k.startswith("_")}
                          for rv in self.rinforzi],
@@ -1800,6 +1917,7 @@ class App(tk.Tk):
                        for d in DRIVER_DEFAULT[:MAX_DRIVER]],
             "colore": "Bianco",
             "vincolo": VINCOLI[0],
+            "metodo": METODI[0],
             "pannelli_custom": {},
             "rinforzi": [],
         }
@@ -1814,6 +1932,8 @@ class App(tk.Tk):
             self._caricamento = True
         if c.get("vincolo") in VINCOLI:
             self.vincolo.set(c["vincolo"])
+        if c.get("metodo") in METODI:
+            self.metodo.set(c["metodo"])
         for k, val in c.get("parametri", {}).items():
             if k in self.v:
                 self.v[k].set(str(val))
@@ -3022,6 +3142,11 @@ class App(tk.Tk):
         w.pack(fill="both", expand=True)
         # al ridimensionamento ridisegna, così gli angoli restano circolari
         self.canvasf.mpl_connect("resize_event", lambda _e: self._ridisegna_spettro())
+        # menu a tendina del metodo di calcolo dei modi dei pannelli
+        self.p_metodo = Pulsante(interno, f"Metodo: {self.metodo.get()}  ▾", self.f_piccolo, 0,
+                                 comando=self._menu_metodo)
+        self.p_metodo.place(x=6, y=4)
+        self.metodo.trace_add("write", lambda *_: self.p_metodo.imposta_testo(f"Metodo: {self.metodo.get()}  ▾"))
 
         ris = self._frame(f)
         ris.grid(row=3, column=0, sticky="ew", padx=4, pady=(12, 0))
@@ -3079,6 +3204,7 @@ class App(tk.Tk):
             err.append("crossover: serve 20 ≤ 1 < 2 ≤ 20000 Hz")
         p["materiale"] = self.materiale.get()
         p["vincolo"] = self.vincolo.get()
+        p["metodo"] = self.metodo.get()
         p["tipo_infill"] = self.tipo_infill.get()
         return p, err
 
@@ -3209,6 +3335,14 @@ class App(tk.Tk):
             w.writerow(["Gruppo", "Modo", "Frequenza [Hz]"])
             for f, g, d in righe:
                 w.writerow([g, d, f"{f:.1f}".replace(".", ",")])
+
+    def _menu_metodo(self):
+        menu = tk.Menu(self, tearoff=0, bg=NERO, fg=ORO, activebackground=ORO_FONDO,
+                       activeforeground=ORO_CHIARO, selectcolor=ORO_CHIARO,
+                       font=self.f_etichetta, bd=0, relief="flat")
+        for nome in METODI:
+            menu.add_radiobutton(label=nome, value=nome, variable=self.metodo)
+        menu.tk_popup(self.p_metodo.winfo_rootx(), self.p_metodo.winfo_rooty() + self.p_metodo.winfo_height())
 
     def _ridisegna_spettro(self):
         if getattr(self, "_crossover", None):
