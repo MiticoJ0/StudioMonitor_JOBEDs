@@ -718,6 +718,28 @@ def mesh_cilindro(faccia, u, v, R_in, R_out, dim, t, n=40, passo=25.0):
     return np.concatenate(quad), np.concatenate(normali), nuvola
 
 
+def mesh_anello(faccia, u, v, R_in, R_out, s0, s1, n=48):
+    """Anello pieno (corona spessa s1 - s0) coassiale al driver: facce e bordo esterno."""
+    a, iu, iv = ASSI_FACCIA[faccia]
+    th = np.linspace(0, 2 * np.pi, n + 1)
+    quad, normali = [], []
+    for quota, verso in ((s0, -1.0), (s1, 1.0)):
+        RR, TT = np.meshgrid([R_in, R_out], th, indexing="ij")
+        P = np.zeros(RR.shape + (3,))
+        P[..., iu], P[..., iv], P[..., a] = u + RR * np.cos(TT), v + RR * np.sin(TT), quota
+        q = griglia_in_quad(P)
+        nn = np.zeros((len(q), 3)); nn[:, a] = verso
+        quad.append(q); normali.append(nn)
+    TT, SS = np.meshgrid(th, [s0, s1], indexing="ij")
+    P = np.zeros(TT.shape + (3,))
+    P[..., iu], P[..., iv], P[..., a] = u + R_out * np.cos(TT), v + R_out * np.sin(TT), SS
+    q = griglia_in_quad(P)
+    ang = (th[:-1] + th[1:]) / 2
+    nn = np.zeros((len(q), 3)); nn[:, iu], nn[:, iv] = np.cos(ang), np.sin(ang)
+    quad.append(q); normali.append(nn)
+    return np.concatenate(quad), np.concatenate(normali)
+
+
 def rettangolo_faccia(faccia, dim):
     """I 4 vertici della faccia esterna del parallelepipedo."""
     a, iu, iv = ASSI_FACCIA[faccia]
@@ -1007,7 +1029,22 @@ def classifica_punti(geo, P):
                                     semi_f, raggio_f)
         else:
             d_foro = np.full(n.shape, np.inf)
-        dentro = cavita & (n >= 0) & (n <= sp) & (classi == ARIA) & (d_foro > 0)
+        lastra = cavita & (n >= 0) & (n <= sp) & (classi == ARIA)
+        # anello pieno attorno a ogni camera chiusa che attraversa il rinforzo:
+        # contiene il tubo anche dove c'è il foro (largo quanto 'anello')
+        anello = np.zeros_like(lastra)
+        for d in geo["drivers"]:
+            if not d.get("camera") or rf["anello"] <= 0:
+                continue
+            a_n, iu, iv = ASSI_FACCIA[d["_faccia"]]
+            u, v = d["_uv"]
+            rad = np.hypot(P[..., iu] - u, P[..., iv] - v)
+            prof = P[..., a_n] if d["_faccia"] in ("fronte", "sx", "sotto") else dim[a_n] - P[..., a_n]
+            R_est = d["d_camera"] / 2 + d["sp_camera"]
+            anello |= (rad >= R_est) & (rad < R_est + rf["anello"]) & (prof >= t) & (prof <= dim[a_n] - t)
+        anello &= lastra
+        classi[anello] = PIENO
+        dentro = lastra & ~anello & (d_foro > 0)
         if not dentro.any():
             continue
         if not geo["stampabile"]:
@@ -1162,6 +1199,13 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
         if corpo in nascosti:
             continue
         q, nn = mesh_rinforzo(rf, dim, t)
+        for d in geo["drivers"]:                     # anelli attorno alle camere
+            a_n = ASSI_FACCIA[d["_faccia"]][0]
+            if d.get("camera") and rf["anello"] > 0 and a_n == rf["k"] and t <= rf["c"] <= dim[a_n] - t:
+                R_est = d["d_camera"] / 2 + d["sp_camera"]
+                qa, na = mesh_anello(d["_faccia"], *d["_uv"], R_est, R_est + rf["anello"],
+                                     rf["c"] - rf["sp"] / 2, rf["c"] + rf["sp"] / 2)
+                q, nn = np.concatenate([q, qa]), np.concatenate([nn, na])
         Q.append(q); N.append(nn); C.append(np.tile(tinte["rinforzo"], (len(q), 1)))
         corpi += [corpo] * len(q)
         faccia = rettangolo_piano(rf["k"], rf["c"] + np.sign(cam[rf["k"]] or 1) * rf["sp"] / 2, dim)
@@ -2176,7 +2220,7 @@ class App(tk.Tk):
 
     # ------------------------------------------------ pannelli di rinforzo
     CAMPI_RINFORZO = {"nome": "", "piano": "XY", "pos": "100", "sp": "6", "guscio": "1.2",
-                      "tipo": "Grid", "infill": "20", "linea": "0.45", "cella": "30", "foro": "60"}
+                      "tipo": "Grid", "infill": "20", "linea": "0.45", "cella": "30", "foro": "60", "anello": "3"}
 
     def _nuove_variabili_rinforzo(self, dati):
         rv = {k: tk.StringVar(value=str(dati.get(k, v))) for k, v in self.CAMPI_RINFORZO.items()}
@@ -2289,12 +2333,15 @@ class App(tk.Tk):
             Campo(fr, rv["foro"], 3, self.f_numero).pack(side="left")
             unita(fr, "%")
             tk.Label(fr, textvariable=rv["_bordo"], bg=NERO, fg=ARGENTO_SC, font=piccolo).pack(side="left", padx=(6, 0))
-            fr = riga(5, "Infill")
+            fr = riga(5, "Perim. camera")
+            Campo(fr, rv["anello"], 3, self.f_numero).pack(side="left")
+            unita(fr, "mm")
+            fr = riga(6, "Infill")
             self._ciclico(fr, rv["tipo"], TIPI_INFILL).pack(side="left")
             c_inf = Campo(fr, rv["infill"], 2, self.f_numero)
             c_inf.pack(side="left", padx=(4, 0))
             unita(fr, "%")
-            fr = riga(6, "Linea/cella")
+            fr = riga(7, "Linea/cella")
             c_lin = Campo(fr, rv["linea"], 3, self.f_numero)
             c_lin.pack(side="left")
             unita(fr, "/")
@@ -2332,7 +2379,7 @@ class App(tk.Tk):
         for i, rv in enumerate(self.rinforzi, start=1):
             nome = rv["nome"].get().strip() or f"Rinforzo {i}"
             try:
-                rf = {k: leggi_numero(rv[k].get()) for k in ("pos", "sp", "guscio", "infill", "linea", "cella", "foro")}
+                rf = {k: leggi_numero(rv[k].get()) for k in ("pos", "sp", "guscio", "infill", "linea", "cella", "foro", "anello")}
             except ValueError:
                 err.append(f"{nome}: valore non valido")
                 continue
@@ -2355,7 +2402,7 @@ class App(tk.Tk):
                           "guscio": rf["guscio"], "tipo": rv["tipo"].get(),
                           "infill": float(np.clip(rf["infill"], 0, 100)),
                           "linea": max(rf["linea"], 0.1), "cella": max(rf["cella"], 2.0),
-                          "foro": rf["foro"]})
+                          "foro": rf["foro"], "anello": max(rf["anello"], 0.0)})
         return lista, err
 
     def _cambia_numero_driver(self, delta):
@@ -2631,6 +2678,18 @@ class App(tk.Tk):
             _ia, _ib, _c, semi_f, raggio_f = foro_rinforzo(rf, np.array(dim), t)
             area_foro = 4 * semi_f[0] * semi_f[1] - (4 - np.pi) * raggio_f ** 2 if rf["foro"] > 0 else 0.0
             vol_l -= rf["sp"] * ((dim[ia] - 2 * t) * (dim[ib] - 2 * t) - area_foro) / 1e6
+            # anelli attorno alle camere: conta solo la parte che cade nel foro
+            for _n, d in drivers:
+                a_n, iu, iv = ASSI_FACCIA[d["_faccia"]]
+                if not d["camera"] or rf["anello"] <= 0 or rf["foro"] <= 0 or a_n != rf["k"]:
+                    continue
+                R_est = d["d_camera"] / 2 + d["sp_camera"]
+                rr, aa = np.meshgrid(np.linspace(R_est, R_est + rf["anello"], 6), np.linspace(0, 2 * np.pi, 72))
+                pu, pv = d["_uv"][0] + rr * np.cos(aa), d["_uv"][1] + rr * np.sin(aa)
+                cu, cv = (_c if iu == _ia else _c[::-1])
+                dentro = sdf_rettangolo(np.stack([pu - cu, pv - cv], -1), semi_f if iu == _ia else semi_f[::-1],
+                                        raggio_f) < 0
+                vol_l -= dentro.mean() * np.pi * ((R_est + rf["anello"]) ** 2 - R_est ** 2) * rf["sp"] / 1e6
         self.volume.set(f"{vol_l:.2f}")
         self._ultimo_disegno = self._geometria(p, drivers, rinforzi)
         if self.pannello_scelto:
