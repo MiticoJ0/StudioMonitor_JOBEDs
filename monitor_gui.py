@@ -90,6 +90,7 @@ TIPI_INFILL = ["Grid", "Gyroid"]
 DEFAULT = {
     "X": 200.0, "Y": 170.0, "Z": 350.0,   # larghezza, profondità, altezza
     "spessore": 8.0,
+    "guscio": 1.2,                          # spessore dei perimetri (pareti piene) di ogni muro
     "infill": 20.0,
     "raccordo": 5.0,
     "fc1": 400.0,                           # woofer / medio
@@ -596,53 +597,45 @@ def cerchio_su_faccia(faccia, u, v, r, scostamento, X, Y, Z, n=72):
     return np.column_stack([a, b, np.full(n, Z + scostamento)])
 
 
-def disegna_driver(ax, X, Y, Z, d, numero, cam, stile=None):
-    """Flangia, foro/cono e parapolvere (o cupola) di un driver sulla sua faccia.
-    stile: None, "hover" o "sel" (evidenziato durante la scelta delle parti da
-    nascondere). Restituisce il contorno 3D della flangia, o None se non è visibile."""
-    f, u, v, _U, _V, _dist = faccia_driver(X, Y, Z, d["x"], d["y"], d["z"])
-    if np.dot(NORMALI[f], cam) <= 1e-3:       # faccia non visibile (o vista di taglio)
-        return None
-    sp = d["sp"]
-    colore_flangia = {"hover": "#7d6528", "sel": ORO}.get(stile, "#2a2210")
+# ----------------------------------------------------------------------------
+# MODELLO GEOMETRICO DELLA CASSA (guscio con pareti spesse, camere, sezioni)
+# Le pareti sono il volume tra il parallelepipedo raccordato esterno e quello
+# interno (rientrato dello spessore muri). Nascondere un pannello equivale a
+# tagliare il guscio con un piano sulla faccia interna di quel pannello; la
+# sezione è un altro piano di taglio. Su ogni piano di taglio si disegna la
+# "faccia di taglio": guscio pieno (perimetri) e infill, come in un pezzo stampato.
+# ----------------------------------------------------------------------------
+LARGHEZZA_LINEA = 0.45        # mm, larghezza di estrusione usata per disegnare l'infill
+COLORE_AVORIO = np.array([0.94, 0.91, 0.85])
+COLORE_INTERNO = np.array([0.86, 0.82, 0.74])
+COLORE_CAMERA = np.array([0.85, 0.78, 0.62])
+COLORE_TAGLIO_PIENO = np.array([0.95, 0.92, 0.84])
+COLORE_TAGLIO_INFILL = np.array([0.78, 0.71, 0.55])
+COLORE_TAGLIO_VUOTO = np.array([0.16, 0.13, 0.08])        # celle vuote dell'infill
 
-    def disco(r, off, fc, ec, lw, z):
-        pc = Poly3DCollection([cerchio_su_faccia(f, u, v, r, off, X, Y, Z)],
-                              facecolors=fc, edgecolors=ec, linewidths=lw)
-        pc.set_zorder(z)
-        ax.add_collection3d(pc)
-
-    def anello(r, off, col, lw, z):
-        p = cerchio_su_faccia(f, u, v, r, off, X, Y, Z)
-        ax.plot(p[:, 0], p[:, 1], p[:, 2], color=col, linewidth=lw, zorder=z)
-
-    R_fl, R_foro = d["flangia"] / 2, d["foro"] / 2
-    if sp > 0:
-        anello(R_fl, 0, ORO_SCURO, 0.8, 20)                  # base della flangia
-    disco(R_fl, sp, colore_flangia, ORO, 1.3, 21)             # flangia
-    if d["tipo"] == "Tweeter":
-        disco(R_foro * 0.9, sp + 0.1, "#15120b", ORO_MEDIO, 0.9, 22)
-        disco(R_foro * 0.5, sp + 0.2, "#c9a54e", ORO_CHIARO, 0.9, 23)   # cupola
-    else:
-        disco(R_foro * 0.92, sp + 0.1, "#14110a", ORO_MEDIO, 0.9, 22)    # cono
-        anello(R_foro * 0.68, sp + 0.15, "#5c4a1a", 0.8, 23)
-        disco(R_foro * 0.26, sp + 0.2, "#2b2418", ORO, 0.9, 24)         # parapolvere
-
-    # numero del driver accanto alla flangia, per riconoscerlo nelle linguette
-    p = cerchio_su_faccia(f, u, v, R_fl * 1.12, sp, X, Y, Z, n=8)[1]
-    ax.text(p[0], p[1], p[2], str(numero), color=ORO_CHIARO, fontsize=8, fontweight="bold",
-            zorder=30, ha="center", va="center",
-            bbox=dict(boxstyle="circle,pad=0.25", fc=NERO, ec=ORO, lw=1))
-    return cerchio_su_faccia(f, u, v, R_fl, sp, X, Y, Z, n=48)
+# piano di taglio che "toglie" un pannello: (asse, coordinata, verso da tenere)
+def piano_pannello(faccia, dim, t):
+    asse = ASSI_FACCIA[faccia][0]
+    if faccia in ("fronte", "sx", "sotto"):
+        return (asse, t, 1.0)
+    return (asse, dim[asse] - t, -1.0)
 
 
-def mesh_cassa_raccordata(X, Y, Z, r, n_arco=6, passo=22.0):
-    """Quadrilateri della cassa X*Y*Z con tutti gli spigoli raccordati di raggio r.
-    Ogni faccia del parallelepipedo viene suddivisa in una griglia (fitta vicino ai
-    bordi); poi ogni punto q viene "arrotondato": si prende il punto più vicino del
-    parallelepipedo interno ridotto di r e ci si sposta di r verso q. Sulle parti
-    piane non cambia nulla, vicino agli spigoli i punti finiscono sul raccordo."""
-    dim = np.array([X, Y, Z], dtype=float)
+def sdf_scatola(P, basso, alto, r):
+    """Distanza con segno dal parallelepipedo [basso, alto] con spigoli raccordati r
+    (negativa dentro). P: array (..., 3)."""
+    C, H = (basso + alto) / 2, (alto - basso) / 2
+    q = np.abs(P - C) - (H - r)
+    return np.linalg.norm(np.maximum(q, 0), axis=-1) + np.minimum(q.max(axis=-1), 0) - r
+
+
+def mesh_cassa_raccordata(dim, r, origine=0.0, n_arco=6, passo=22.0):
+    """Quadrilateri della superficie di un parallelepipedo dim (spostato di
+    'origine') con tutti gli spigoli raccordati di raggio r. Ogni faccia viene
+    suddivisa in griglia (fitta vicino ai bordi); ogni punto q viene arrotondato:
+    punto più vicino del parallelepipedo ridotto di r, poi r verso q.
+    Restituisce quadrilateri, normali uscenti e nome della faccia di ogni quad."""
+    dim = np.asarray(dim, dtype=float)
     r = float(np.clip(r, 0, dim.min() / 2 * 0.98))
 
     def coordinate(L):
@@ -665,7 +658,7 @@ def mesh_cassa_raccordata(X, Y, Z, r, n_arco=6, passo=22.0):
                 p = interno + r * d / np.linalg.norm(d, axis=-1, keepdims=True)
             else:
                 p = q
-            qd = np.stack([p[:-1, :-1], p[1:, :-1], p[1:, 1:], p[:-1, 1:]], axis=2).reshape(-1, 4, 3)
+            qd = griglia_in_quad(p)
             quad.append(qd)
             etichette += [nomi[(asse, k_lato)]] * len(qd)
     quad, etichette = np.concatenate(quad), np.array(etichette)
@@ -676,7 +669,7 @@ def mesh_cassa_raccordata(X, Y, Z, r, n_arco=6, passo=22.0):
     quad, n, etichette = quad[validi], n[validi] / lung[validi, None], etichette[validi]
     verso = np.sign(np.einsum("ij,ij->i", n, quad.mean(axis=1) - dim / 2))
     n *= np.where(verso == 0, 1, verso)[:, None]
-    return quad, n, etichette
+    return quad + origine, n, etichette
 
 
 def griglia_in_quad(P):
@@ -684,18 +677,17 @@ def griglia_in_quad(P):
     return np.stack([P[:-1, :-1], P[1:, :-1], P[1:, 1:], P[:-1, 1:]], axis=2).reshape(-1, 4, 3)
 
 
-def mesh_cilindro(faccia, u, v, R_in, R_out, X, Y, Z, n=40, passo=25.0):
-    """Camera chiusa: tubo coassiale al driver che va dalla sua faccia a quella
-    opposta. Restituisce quadrilateri e normali (superficie esterna, interna e
-    le due corone alle estremità), più una nuvola di punti per la selezione."""
-    dim = np.array([X, Y, Z], dtype=float)
+def mesh_cilindro(faccia, u, v, R_in, R_out, dim, t, n=40, passo=25.0):
+    """Camera chiusa: tubo coassiale al driver tra le facce interne delle due pareti
+    opposte (da t a L - t). Restituisce quadrilateri, normali e una nuvola di punti
+    della superficie esterna (per la selezione col mouse)."""
     a, iu, iv = ASSI_FACCIA[faccia]
-    L = dim[a]
+    s0, s1 = t, dim[a] - t
     th = np.linspace(0, 2 * np.pi, n + 1)
-    s = np.linspace(0, L, max(2, int(L / passo) + 1))
+    s = np.linspace(s0, s1, max(2, int((s1 - s0) / passo) + 1))
 
     def punti(R, TH, S):
-        P = np.zeros(TH.shape + (3,))
+        P = np.zeros(np.shape(TH) + (3,))
         P[..., iu], P[..., iv], P[..., a] = u + R * np.cos(TH), v + R * np.sin(TH), S
         return P
 
@@ -709,7 +701,7 @@ def mesh_cilindro(faccia, u, v, R_in, R_out, X, Y, Z, n=40, passo=25.0):
         nn /= np.linalg.norm(nn, axis=1, keepdims=True)
         quad.append(q); normali.append(verso * nn)
     RR, TT = np.meshgrid([R_in, R_out], th, indexing="ij")   # corone alle estremità
-    for estremo, verso in ((0.0, -1.0), (L, 1.0)):
+    for estremo, verso in ((s0, -1.0), (s1, 1.0)):
         P = np.zeros(RR.shape + (3,))
         P[..., iu], P[..., iv], P[..., a] = u + RR * np.cos(TT), v + RR * np.sin(TT), estremo
         q = griglia_in_quad(P)
@@ -719,9 +711,8 @@ def mesh_cilindro(faccia, u, v, R_in, R_out, X, Y, Z, n=40, passo=25.0):
     return np.concatenate(quad), np.concatenate(normali), nuvola
 
 
-def rettangolo_faccia(faccia, X, Y, Z):
-    """I 4 vertici della faccia del parallelepipedo (per la selezione col mouse)."""
-    dim = np.array([X, Y, Z], dtype=float)
+def rettangolo_faccia(faccia, dim):
+    """I 4 vertici della faccia esterna del parallelepipedo."""
     a, iu, iv = ASSI_FACCIA[faccia]
     vert = []
     for cu, cv in ((0, 0), (1, 0), (1, 1), (0, 1)):
@@ -732,85 +723,330 @@ def rettangolo_faccia(faccia, X, Y, Z):
     return np.array(vert)
 
 
-def disegna_cassa(ax, X, Y, Z, drivers=(), raggio=0.0, nascosti=frozenset(), evidenziati=None):
-    """Cassa X*Y*Z avorio con spigoli raccordati, camere chiuse e driver.
-    nascosti   : corpi da non disegnare, es. ("pannello", "fronte"), ("driver", 2), ("camera", 2)
-    evidenziati: {corpo: "hover" | "sel"} per la scelta delle parti da nascondere.
+def rettangolo_piano(asse, c, dim):
+    """I 4 vertici del piano asse = c che attraversa tutta la cassa."""
+    i, j = [q for q in range(3) if q != asse]
+    vert = []
+    for ci, cj in ((0, 0), (1, 0), (1, 1), (0, 1)):
+        p = np.zeros(3)
+        p[asse], p[i], p[j] = c, ci * dim[i], cj * dim[j]
+        vert.append(p)
+    return np.array(vert)
+
+
+def taglia_poligoni(quad, colori, piani, eps=1e-6):
+    """Tiene solo la parte dei poligoni dal lato giusto di tutti i piani
+    (asse, c, verso): verso * (coordinata - c) >= 0. Restituisce lista di
+    poligoni (anche non più quadrilateri) e i loro colori."""
+    if not piani or len(quad) == 0:
+        return list(quad), colori
+    s = np.stack([v * (quad[:, :, k] - c) for k, c, v in piani], axis=-1)   # (N, 4, P)
+    dentro = (s >= -eps).all(axis=(1, 2))
+    fuori = (s < -eps).all(axis=1).any(axis=1)
+    poligoni = [q for q in quad[dentro]]
+    tenuti = [colori[dentro]]
+    da_tagliare = np.flatnonzero(~dentro & ~fuori)
+    extra_col = []
+    for idx in da_tagliare:
+        poli = quad[idx]
+        for k, c, v in piani:
+            nuovo = []
+            for m in range(len(poli)):
+                P, Q = poli[m], poli[(m + 1) % len(poli)]
+                sp, sq = v * (P[k] - c), v * (Q[k] - c)
+                if sp >= 0:
+                    nuovo.append(P)
+                if (sp >= 0) != (sq >= 0):
+                    nuovo.append(P + sp / (sp - sq) * (Q - P))
+            if len(nuovo) < 3:
+                poli = None
+                break
+            poli = np.array(nuovo)
+        if poli is not None:
+            poligoni.append(poli)
+            extra_col.append(colori[idx])
+    if extra_col:
+        tenuti.append(np.array(extra_col))
+    return poligoni, np.concatenate(tenuti) if tenuti else np.zeros((0, 3))
+
+
+_GIROIDE = {}
+
+
+def parametri_giroide(densita):
+    """Numero d'onda k e soglia tau del giroide (|f| < tau) per avere circa la
+    densità richiesta con pareti spesse LARGHEZZA_LINEA."""
+    chiave = round(densita, 3)
+    if chiave not in _GIROIDE:
+        rng = np.random.default_rng(0)
+        P = rng.uniform(0, 2 * np.pi, (60000, 3))
+        x, y, z = P.T
+        f = np.sin(x) * np.cos(y) + np.sin(y) * np.cos(z) + np.sin(z) * np.cos(x)
+        tau = float(np.quantile(np.abs(f), densita))
+        gx = np.cos(x) * np.cos(y) - np.sin(z) * np.sin(x)
+        gy = -np.sin(x) * np.sin(y) + np.cos(y) * np.cos(z)
+        gz = -np.sin(y) * np.sin(z) + np.cos(z) * np.cos(x)
+        G = np.sqrt(gx ** 2 + gy ** 2 + gz ** 2)[np.abs(f) < 0.05].mean()
+        k = min(2 * tau / (LARGHEZZA_LINEA * G), np.pi / LARGHEZZA_LINEA)
+        _GIROIDE[chiave] = (k, tau)
+    return _GIROIDE[chiave]
+
+
+def materiale_infill(P, tipo, densita):
+    """True dove c'è materiale dell'infill (stampa con l'asse z verso l'alto)."""
+    if densita <= 0:
+        return np.zeros(P.shape[:-1], dtype=bool)
+    if densita >= 0.98:
+        return np.ones(P.shape[:-1], dtype=bool)
+    x, y, z = P[..., 0], P[..., 1], P[..., 2]
+    if tipo == "Gyroid":
+        k, tau = parametri_giroide(densita)
+        f = (np.sin(k * x) * np.cos(k * y) + np.sin(k * y) * np.cos(k * z)
+             + np.sin(k * z) * np.cos(k * x))
+        return np.abs(f) < tau
+    # Grid: due famiglie di pareti verticali a ±45°, passo s tale che 2w/s - (w/s)² = densità
+    w = LARGHEZZA_LINEA
+    s = w / (1 - np.sqrt(1 - densita))
+    a, b = (x + y) / np.sqrt(2), (x - y) / np.sqrt(2)
+    return (np.abs(a - s * np.round(a / s)) < w / 2) | (np.abs(b - s * np.round(b / s)) < w / 2)
+
+
+def rettangoli_da_maschera(M, h, asse, c, ia, ib):
+    """Maschera 2D (righe = asse ib, colonne = asse ia) -> rettangoli 3D sul piano
+    asse = c. Ogni riga diventa una serie di segmenti, poi i segmenti uguali in
+    righe consecutive vengono fusi in un unico rettangolo."""
+    nb, na = M.shape
+    if not M.any():
+        return np.zeros((0, 4, 3))
+    pad = np.zeros((nb, na + 2), dtype=np.int8)
+    pad[:, 1:-1] = M
+    d = np.diff(pad, axis=1)
+    rs, cs = np.nonzero(d == 1)
+    _re, ce = np.nonzero(d == -1)
+    ordine = np.lexsort((rs, ce, cs))
+    rs, cs, ce = rs[ordine], cs[ordine], ce[ordine]
+    nuovo = np.ones(len(rs), dtype=bool)
+    nuovo[1:] = (cs[1:] != cs[:-1]) | (ce[1:] != ce[:-1]) | (rs[1:] != rs[:-1] + 1)
+    inizi = np.flatnonzero(nuovo)
+    fini = np.append(inizi[1:], len(rs)) - 1
+    a0, a1 = cs[inizi] * h, ce[inizi] * h
+    b0, b1 = rs[inizi] * h, (rs[fini] + 1) * h
+    R = np.zeros((len(inizi), 4, 3))
+    R[:, :, asse] = c
+    for m, (aa, bb) in enumerate(((a0, b0), (a1, b0), (a1, b1), (a0, b1))):
+        R[:, m, ia], R[:, m, ib] = aa, bb
+    return R
+
+
+_CACHE_TAGLI = {}
+
+
+def faccia_di_taglio(geo, piano, altri_piani):
+    """Rettangoli e colori della faccia di taglio sul piano (asse, c, verso):
+    perimetri pieni (guscio), infill, pareti delle camere; vuoto dove c'è aria."""
+    chiave = (geo["chiave"], tuple(np.round(piano, 2)), tuple(tuple(np.round(p, 2)) for p in altri_piani))
+    if chiave in _CACHE_TAGLI:
+        return _CACHE_TAGLI[chiave]
+    dim, t, r, g = geo["dim"], geo["t"], geo["r"], geo["guscio"]
+    asse, c, _verso = piano
+    ia, ib = [q for q in range(3) if q != asse]
+    La, Lb = dim[ia], dim[ib]
+    h = max(0.2, np.sqrt(La * Lb / 1.2e6))                 # risoluzione (mm per cella)
+    A = (np.arange(int(np.ceil(La / h))) + 0.5) * h
+    B = (np.arange(int(np.ceil(Lb / h))) + 0.5) * h
+    P = np.zeros((len(B), len(A), 3))
+    P[..., asse], P[..., ia], P[..., ib] = c, A[None, :], B[:, None]
+
+    sd_est = sdf_scatola(P, np.zeros(3), dim, r)
+    sd_int = sdf_scatola(P, np.full(3, t), dim - t, max(r - t, 0.0))
+    parete = (sd_est < 0) & (sd_int > 0)
+    pieno = parete & ((-sd_est < g) | (sd_int < g))
+    camere = np.zeros_like(parete)
+    for d in geo["drivers"]:
+        a_n, iu, iv = ASSI_FACCIA[d["_faccia"]]
+        u, v = d["_uv"]
+        rad = np.hypot(P[..., iu] - u, P[..., iv] - v)
+        prof = P[..., a_n] if d["_faccia"] in ("fronte", "sx", "sotto") else dim[a_n] - P[..., a_n]
+        nella_parete = prof < t + 0.5
+        R_foro = d["foro"] / 2
+        foro = nella_parete & (rad < R_foro)
+        pieno |= parete & nella_parete & (rad < R_foro + g)   # perimetri attorno al foro
+        parete &= ~foro
+        if d.get("camera"):
+            R_in = d["d_camera"] / 2
+            camere |= (rad >= R_in) & (rad <= R_in + d["sp_camera"]) & (prof >= t) & (prof <= dim[a_n] - t)
+    pieno &= parete
+    nucleo = parete & ~pieno
+    if geo["stampabile"]:
+        infill = np.zeros_like(nucleo)
+        infill[nucleo] = materiale_infill(P[nucleo], geo["tipo_infill"], geo["infill"] / 100)
+    else:
+        pieno, infill = parete, np.zeros_like(parete)             # legno: parete piena
+    tieni = np.ones_like(parete)
+    for k2, c2, v2 in altri_piani:
+        tieni &= v2 * (P[..., k2] - c2) >= -1e-6
+    rett_pieni = rettangoli_da_maschera((pieno | camere) & tieni, h, asse, c, ia, ib)
+    rett_infill = rettangoli_da_maschera(infill & ~camere & tieni, h, asse, c, ia, ib)
+    rett_vuoti = rettangoli_da_maschera(nucleo & ~infill & ~camere & tieni, h, asse, c, ia, ib)
+    rettangoli = np.concatenate([rett_pieni, rett_infill, rett_vuoti])
+    colori = np.concatenate([np.tile(COLORE_TAGLIO_PIENO, (len(rett_pieni), 1)),
+                             np.tile(COLORE_TAGLIO_INFILL, (len(rett_infill), 1)),
+                             np.tile(COLORE_TAGLIO_VUOTO, (len(rett_vuoti), 1))])
+    if len(_CACHE_TAGLI) > 40:
+        _CACHE_TAGLI.clear()
+    _CACHE_TAGLI[chiave] = (rettangoli, colori)
+    return rettangoli, colori
+
+
+def disegna_driver(ax, X, Y, Z, d, numero, cam, stile=None, sezione=None):
+    """Flangia, foro/cono e parapolvere (o cupola) di un driver sulla sua faccia.
+    stile: None, "hover" o "sel". 'sezione' (asse, c, verso) taglia il driver.
+    Restituisce il contorno 3D della flangia, o None se non è visibile."""
+    f, u, v, _U, _V, _dist = faccia_driver(X, Y, Z, d["x"], d["y"], d["z"])
+    if np.dot(NORMALI[f], cam) <= 1e-3:       # faccia non visibile (o vista di taglio)
+        return None
+    sp = d["sp"]
+    colore_flangia = {"hover": "#7d6528", "sel": ORO}.get(stile, "#2a2210")
+    piani = [sezione] if sezione else []
+
+    def disco(r, off, fc, ec, lw, z):
+        poli, _ = taglia_poligoni(cerchio_su_faccia(f, u, v, r, off, X, Y, Z)[None], np.zeros((1, 3)), piani)
+        if poli:
+            pc = Poly3DCollection(poli, facecolors=fc, edgecolors=ec, linewidths=lw)
+            pc.set_zorder(z)
+            ax.add_collection3d(pc)
+
+    def anello(r, off, col, lw, z):
+        p = cerchio_su_faccia(f, u, v, r, off, X, Y, Z)
+        if sezione:
+            k, c, vv = sezione
+            p = p.copy()
+            p[vv * (p[:, k] - c) < 0] = np.nan
+        ax.plot(p[:, 0], p[:, 1], p[:, 2], color=col, linewidth=lw, zorder=z)
+
+    R_fl, R_foro = d["flangia"] / 2, d["foro"] / 2
+    if sp > 0:
+        anello(R_fl, 0, ORO_SCURO, 0.8, 20)                  # base della flangia
+    disco(R_fl, sp, colore_flangia, ORO, 1.3, 21)             # flangia
+    if d["tipo"] == "Tweeter":
+        disco(R_foro * 0.9, sp + 0.1, "#15120b", ORO_MEDIO, 0.9, 22)
+        disco(R_foro * 0.5, sp + 0.2, "#c9a54e", ORO_CHIARO, 0.9, 23)   # cupola
+    else:
+        disco(R_foro * 0.92, sp + 0.1, "#14110a", ORO_MEDIO, 0.9, 22)    # cono
+        anello(R_foro * 0.68, sp + 0.15, "#5c4a1a", 0.8, 23)
+        disco(R_foro * 0.26, sp + 0.2, "#2b2418", ORO, 0.9, 24)         # parapolvere
+
+    # numero del driver accanto alla flangia, per riconoscerlo nelle linguette
+    p = cerchio_su_faccia(f, u, v, R_fl * 1.12, sp, X, Y, Z, n=8)[1]
+    if not sezione or sezione[2] * (p[sezione[0]] - sezione[1]) >= 0:
+        ax.text(p[0], p[1], p[2], str(numero), color=ORO_CHIARO, fontsize=8, fontweight="bold",
+                zorder=30, ha="center", va="center",
+                bbox=dict(boxstyle="circle,pad=0.25", fc=NERO, ec=ORO, lw=1))
+    return cerchio_su_faccia(f, u, v, R_fl, sp, X, Y, Z, n=48)
+
+
+def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None, anteprima=None,
+                  limiti=None):
+    """Disegna la cassa: guscio con pareti spesse, camere chiuse, driver,
+    pannelli nascosti (tagliati), sezione e anteprima tratteggiata del piano.
+    geo        : dati geometrici (vedi App._geometria)
+    nascosti   : corpi nascosti, es. ("pannello", "fronte"), ("driver", 2), ("camera", 2)
+    evidenziati: {corpo: "hover" | "sel"}
+    sezione    : (asse, c, verso) piano di sezione attivo, o None
+    anteprima  : (asse, c) piano da mostrare tratteggiato, o None
+    limiti     : [(x0, x1), (y0, y1), (z0, z1)] per lo zoom, o None (tutta la cassa)
     Restituisce i corpi visibili per la selezione col mouse:
     lista di (corpo, punti 3D, "piano" | "nuvola", nome leggibile)."""
     evidenziati = evidenziati or {}
+    dim, t, r = geo["dim"], geo["t"], geo["r"]
+    X, Y, Z = dim
     elev, azim = getattr(ax, "elev", 25), getattr(ax, "azim", -55)
     ax.clear()
     ax.computed_zorder = False
-
     e, a = np.radians(elev), np.radians(azim)
     cam = np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
-    selezionabili = []
 
-    # pannelli e camere chiuse in un'unica collezione di quadrilateri:
-    # matplotlib li ordina per profondità, così le camere si vedono solo
-    # quando i pannelli davanti sono nascosti
-    quad, normali, etichette = mesh_cassa_raccordata(X, Y, Z, raggio)
-    tieni = np.array([("pannello", f) not in nascosti for f in etichette], dtype=bool)
-    Q, N = [quad[tieni]], [normali[tieni]]
-    colore_base = [np.tile([0.94, 0.91, 0.85], (tieni.sum(), 1))]
-    corpi_q = [[("pannello", f) for f in etichette[tieni]]]
-    for f in NORMALI:
-        if ("pannello", f) not in nascosti:
-            selezionabili.append((("pannello", f), rettangolo_faccia(f, X, Y, Z), "piano", NOMI_FACCE[f]))
+    pannelli_nascosti = [f for f in NORMALI if ("pannello", f) in nascosti]
+    piani = [piano_pannello(f, dim, t) for f in pannelli_nascosti]
+    if sezione:
+        piani.append(sezione)
 
-    for numero, d in drivers:
-        corpo = ("camera", numero)
+    # superfici: esterna, interna (le pareti hanno spessore) e camere chiuse
+    Q, N, C, corpi = [], [], [], []
+    for quad, norm, etich, colore in (
+            (*mesh_cassa_raccordata(dim, r), COLORE_AVORIO),
+            (*mesh_cassa_raccordata(dim - 2 * t, max(r - t, 0.0), origine=t), COLORE_INTERNO)):
+        tieni = ~np.isin(etich, pannelli_nascosti)
+        Q.append(quad[tieni]); N.append(norm[tieni])
+        C.append(np.tile(colore, (tieni.sum(), 1)))
+        corpi += [("pannello", f) for f in etich[tieni]]
+    selezionabili = [(("pannello", f), rettangolo_faccia(f, dim), "piano", NOMI_FACCE[f])
+                     for f in NORMALI if f not in pannelli_nascosti]
+    for d in geo["drivers"]:
+        corpo = ("camera", d["numero"])
         if d.get("camera") and corpo not in nascosti:
             R_in = d["d_camera"] / 2
-            q, nn, nuvola = mesh_cilindro(d["_faccia"], *d["_uv"], R_in, R_in + d["sp_camera"], X, Y, Z)
-            Q.append(q); N.append(nn)
-            colore_base.append(np.tile([0.85, 0.78, 0.62], (len(q), 1)))
-            corpi_q.append([corpo] * len(q))
-            selezionabili.append((corpo, nuvola, "nuvola", f"Camera chiusa {numero}"))
+            q, nn, nuvola = mesh_cilindro(d["_faccia"], *d["_uv"], R_in, R_in + d["sp_camera"], dim, t)
+            Q.append(q); N.append(nn); C.append(np.tile(COLORE_CAMERA, (len(q), 1)))
+            corpi += [corpo] * len(q)
+            selezionabili.append((corpo, nuvola, "nuvola", f"Camera chiusa {d['numero']}"))
 
-    quad, normali = np.concatenate(Q), np.concatenate(N)
-    colori = np.concatenate(colore_base)
-    corpi_q = [c for gruppo in corpi_q for c in gruppo]
+    quad, normali, colori = np.concatenate(Q), np.concatenate(N), np.concatenate(C)
     for corpo, stile in evidenziati.items():
-        maschera = np.array([c == corpo for c in corpi_q], dtype=bool).reshape(-1)
+        maschera = np.array([cc == corpo for cc in corpi], dtype=bool).reshape(-1)
         if maschera.any():
             colori[maschera] = [0.98, 0.86, 0.50] if stile == "hover" else [0.83, 0.66, 0.20]
     luce = np.array([-0.35, -0.75, 0.55])
     luce /= np.linalg.norm(luce)
-    intensita = 0.55 + 0.45 * np.abs(normali @ luce)
-    colori = intensita[:, None] * colori
-    if len(quad):
-        pc = Poly3DCollection(quad, facecolors=colori, edgecolors=colori, linewidths=0.8)
+    colori = (0.55 + 0.45 * np.abs(normali @ luce))[:, None] * colori
+    poligoni, colori = taglia_poligoni(quad, colori, piani)
+
+    # facce di taglio (bordi delle pareti con perimetri e infill)
+    for i, piano in enumerate(piani):
+        rett, col = faccia_di_taglio(geo, piano, piani[:i] + piani[i + 1:])
+        poligoni += list(rett)
+        colori = np.concatenate([colori, col])
+    if poligoni:
+        pc = Poly3DCollection(poligoni, facecolors=colori, edgecolors=colori, linewidths=0.3)
         pc.set_zorder(1)
         ax.add_collection3d(pc)
+    if sezione:
+        k, c, _v = sezione
+        nome = {0: "YZ", 1: "ZX", 2: "XY"}[k]
+        selezionabili.append((("taglio", k), rettangolo_piano(k, c, dim), "piano", f"Sezione {nome}"))
 
-    for numero, d in drivers:
-        corpo = ("driver", numero)
+    for d in geo["drivers"]:
+        corpo = ("driver", d["numero"])
         if corpo in nascosti:
             continue
-        contorno = disegna_driver(ax, X, Y, Z, d, numero, cam, evidenziati.get(corpo))
+        contorno = disegna_driver(ax, X, Y, Z, d, d["numero"], cam, evidenziati.get(corpo), sezione)
         if contorno is not None:
-            selezionabili.append((corpo, contorno, "piano", f"Driver {numero} ({d['tipo']})"))
+            selezionabili.append((corpo, contorno, "piano", f"Driver {d['numero']} ({d['tipo']})"))
 
-    ax.set_xlim(0, X); ax.set_ylim(0, Y); ax.set_zlim(0, Z)
-    ax.set_box_aspect((X, Y, Z), zoom=0.8)
+    if anteprima is not None:                     # piano di sezione tratteggiato
+        k, c = anteprima
+        rett = rettangolo_piano(k, c, dim)
+        pc = Poly3DCollection([rett], facecolors=(0.83, 0.69, 0.22, 0.13), edgecolors=ORO_CHIARO,
+                              linewidths=1.5, linestyles="--")
+        pc.set_zorder(50)
+        ax.add_collection3d(pc)
+
+    lim = limiti or [(0, X), (0, Y), (0, Z)]
+    ax.set_xlim(*lim[0]); ax.set_ylim(*lim[1]); ax.set_zlim(*lim[2])
+    ax.set_box_aspect([l1 - l0 for l0, l1 in lim], zoom=0.8)
     ax.set_xlabel("x", labelpad=-8); ax.set_ylabel("y", labelpad=-8); ax.set_zlabel("z", labelpad=-8)
     ax.tick_params(labelsize=7, pad=-2, colors=ARGENTO_SC)
-
-    # sfondo nero: pannelli trasparenti, griglia e assi dorati tenui
     for asse in (ax.xaxis, ax.yaxis, ax.zaxis):
         asse.set_pane_color((0, 0, 0, 0))
         asse.pane.set_edgecolor(ORO_SCURO)
         asse.line.set_color(ORO_MEDIO)
         asse._axinfo["grid"].update(color=(0.83, 0.69, 0.22, 0.12), linewidth=0.6)
     ax.set_facecolor(NERO)
-    # nelle viste 2D l'asse che punta verso chi guarda non serve: niente numeri
     for i, asse in enumerate((ax.xaxis, ax.yaxis, ax.zaxis)):
-        if abs(cam[i]) > 0.99:
+        if abs(cam[i]) > 0.99:                    # vista 2D: asse verso chi guarda senza numeri
             asse.set_ticks([])
             asse.set_label_text("")
-    ax.set_proj_type("ortho")          # proiezione ortogonale, come nei CAD
+    ax.set_proj_type("ortho")                     # proiezione ortogonale, come nei CAD
     ax.view_init(elev=elev, azim=azim)
     return selezionabili
 
@@ -944,6 +1180,13 @@ class App(tk.Tk):
         self._selezionabili = []
         self._ultimo_disegno = None
         self._pressione = None
+        # sezione: modalità, piano scelto (XY, YZ, ZX), taglio attivo e anteprima
+        self.modo_sezione = tk.StringVar(value="")
+        self.piano_sezione = tk.StringVar(value="XY")
+        self.sezione = None
+        self._anteprima = None
+        self._attesa_anteprima = None
+        self._limiti = None                 # zoom della vista 3D (None = tutta la cassa)
 
         self._costruisci()
         self._aggiornamento_pendente = None
@@ -1165,7 +1408,26 @@ class App(tk.Tk):
         if self._ok_perdere_modifiche():
             self.destroy()
 
+    def _rotella(self, evento):
+        """Rotella del mouse: zoom verso il punto sotto il cursore."""
+        if self._ultimo_disegno is None:
+            return
+        dim = self._ultimo_disegno["dim"]
+        lim = np.array(self._limiti if self._limiti else [(0, L) for L in dim], dtype=float)
+        punto = self._punto_sotto(evento.x, evento.y)
+        if punto is None:
+            punto = lim.mean(axis=1)
+        fattore = 0.8 if evento.button == "up" else 1.25
+        nuovo = punto[:, None] + (lim - punto[:, None]) * fattore
+        if fattore > 1 and np.all(nuovo[:, 1] - nuovo[:, 0] >= dim * 0.999):
+            self._limiti = None                       # tornati alla cassa intera
+        elif np.all(nuovo[:, 1] - nuovo[:, 0] > 2.0):  # non oltre ~2 mm di campo
+            self._limiti = [tuple(r) for r in nuovo]
+        self._ridisegna_3d()
+
     def _imposta_vista(self, elev, azim):
+        if (elev, azim) == CuboVista.VISTA_ISO:
+            self._limiti = None                       # ⌂ ISO toglie anche lo zoom
         self.ax3d.view_init(elev=elev, azim=azim)
         self.aggiorna()
 
@@ -1174,6 +1436,8 @@ class App(tk.Tk):
         if getattr(self, "_nascondi_era_attivo", False):      # secondo clic: annulla
             self._esci_nascondi()
             return
+        if self.modo_sezione.get():
+            self._esci_sezione(ridisegna=False)
         self._nascondi_era_attivo = True
         self.modo_nascondi.set("attivo")
         self.selezionati.clear()
@@ -1199,11 +1463,114 @@ class App(tk.Tk):
         self.nascosti.clear()
         self._esci_nascondi()
 
+    def _esc(self, _e=None):
+        if self.modo_sezione.get():
+            self._esci_sezione()
+        elif self.modo_nascondi.get():
+            self._esci_nascondi()
+
+    # ---------------------------------------------------------------- sezione
+    ASSE_PIANO = {"XY": 2, "YZ": 0, "ZX": 1}           # asse perpendicolare al piano
+
+    def _attiva_sezione(self):
+        if getattr(self, "_sezione_era_attiva", False):        # secondo clic: esce
+            self._esci_sezione()
+            return
+        if self.modo_nascondi.get():
+            self._esci_nascondi()
+        self._sezione_era_attiva = True
+        self.modo_sezione.set("attivo")
+        self.scelta_piano.grid(row=1, column=1, padx=(6, 0), pady=(6, 0), sticky="w")
+        self.canvas3d.get_tk_widget().configure(cursor="crosshair")
+        self._suggerimento_sezione()
+
+    def _esci_sezione(self, ridisegna=True):
+        self._sezione_era_attiva = False
+        self.modo_sezione.set("")
+        self.sezione, self._anteprima = None, None
+        self.scelta_piano.grid_forget()
+        self.canvas3d.get_tk_widget().configure(cursor="")
+        self.suggerimento.place_forget()
+        if ridisegna:
+            self._ridisegna_3d()
+
+    def _cambia_piano(self):
+        if self.modo_sezione.get():
+            self.sezione, self._anteprima = None, None
+            self._suggerimento_sezione()
+            self._ridisegna_3d()
+
+    def _suggerimento_sezione(self):
+        piano = self.piano_sezione.get()
+        nome_asse = "xyz"[self.ASSE_PIANO[piano]]
+        if self._anteprima is not None:
+            riga = f"Piano {piano} a {nome_asse} = {self._anteprima[1]:.1f} mm"
+        elif self.sezione is not None:
+            riga = f"Sezione {piano} a {nome_asse} = {self.sezione[1]:.1f} mm"
+        else:
+            riga = f"Piano {piano}: passa sulla cassa per scegliere dove tagliare"
+        self.suggerimento.configure(text=f"{riga}\nClic = seziona   ◆   ESC = esci dalla sezione")
+        self.suggerimento.place(x=12, y=86)
+
+    def _punto_sotto(self, x, y):
+        """Punto 3D della superficie visibile (pannelli o faccia di taglio) sotto il cursore."""
+        ax = self.ax3d
+        e, a = np.radians(ax.elev), np.radians(ax.azim)
+        cam = np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
+        M = ax.get_proj()
+        geo = self._ultimo_disegno
+        piani = [piano_pannello(f, geo["dim"], geo["t"]) for f in NORMALI if ("pannello", f) in self.nascosti]
+        if self.sezione:
+            piani.append(self.sezione)
+        migliore = None
+        for corpo, P, tipo, _nome in self._selezionabili:
+            if corpo[0] not in ("pannello", "taglio"):
+                continue
+            xs, ys, _ = proj3d.proj_transform(P[:, 0], P[:, 1], P[:, 2], M)
+            S = ax.transData.transform(np.column_stack([xs, ys]))
+            if not PercorsoMpl(S).contains_point((x, y)):
+                continue
+            A = np.column_stack([S, np.ones(len(S))])
+            mappa = np.linalg.lstsq(A, P, rcond=None)[0]     # schermo -> 3D (proiezione ortogonale)
+            punto = np.array([x, y, 1.0]) @ mappa
+            if any(v * (punto[k] - c) < -0.5 for k, c, v in piani if corpo[0] != "taglio"):
+                continue
+            if migliore is None or punto @ cam > migliore[0]:
+                migliore = (punto @ cam, punto)
+        return None if migliore is None else migliore[1]
+
+    def _anteprima_sotto(self, x, y):
+        punto = self._punto_sotto(x, y)
+        if punto is None:
+            nuova = None
+        else:
+            k = self.ASSE_PIANO[self.piano_sezione.get()]
+            L = self._ultimo_disegno["dim"][k]
+            nuova = (k, float(np.clip(round(punto[k], 1), 0.5, L - 0.5)))
+        if nuova != self._anteprima:
+            self._anteprima = nuova
+            self._suggerimento_sezione()
+            if self._attesa_anteprima:
+                self.after_cancel(self._attesa_anteprima)
+            self._attesa_anteprima = self.after(40, self._ridisegna_3d)
+
+    def _applica_sezione(self):
+        if self._anteprima is None:
+            return
+        k, c = self._anteprima
+        e, a = np.radians(self.ax3d.elev), np.radians(self.ax3d.azim)
+        cam_k = [np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)][k]
+        # si tiene la metà lontana da chi guarda, così il taglio è rivolto verso lo schermo
+        self.sezione = (k, c, -1.0 if cam_k >= 0 else 1.0)
+        self._anteprima = None
+        self._suggerimento_sezione()
+        self._ridisegna_3d()
+
     def _mostra_suggerimento(self):
         riga = f"Sotto il cursore: {self._sotto_cursore[1]}" if self._sotto_cursore else "Passa sopra una parte"
         self.suggerimento.configure(
             text=f"{riga}\nClic = seleziona ({len(self.selezionati)})   ◆   INVIO = nascondi   ◆   ESC = annulla")
-        self.suggerimento.place(x=12, y=48)
+        self.suggerimento.place(x=12, y=86)
 
     def _corpo_sotto(self, x, y):
         """Corpo visibile più vicino all'osservatore nel punto (x, y) dello schermo."""
@@ -1213,6 +1580,8 @@ class App(tk.Tk):
         M = ax.get_proj()
         migliore = None
         for corpo, P, tipo, nome in self._selezionabili:
+            if corpo[0] == "taglio":
+                continue
             xs, ys, _ = proj3d.proj_transform(P[:, 0], P[:, 1], P[:, 2], M)
             S = ax.transData.transform(np.column_stack([xs, ys]))
             profondita = P @ cam                       # più grande = più vicino
@@ -1242,7 +1611,9 @@ class App(tk.Tk):
         clic = (self._pressione is not None and
                 np.hypot(evento.x - self._pressione[0], evento.y - self._pressione[1]) < 4)
         self._pressione = None
-        if self.modo_nascondi.get() and clic:
+        if self.modo_sezione.get() and clic:
+            self._applica_sezione()
+        elif self.modo_nascondi.get() and clic:
             trovato = self._corpo_sotto(evento.x, evento.y)
             if trovato:
                 self.selezionati ^= {trovato[0]}
@@ -1255,6 +1626,9 @@ class App(tk.Tk):
         if evento.button:                              # rotazione in corso
             self.cubo.disegna(self.ax3d.elev, self.ax3d.azim)
             return
+        if self.modo_sezione.get():
+            self._anteprima_sotto(evento.x, evento.y)
+            return
         if not self.modo_nascondi.get():
             return
         trovato = self._corpo_sotto(evento.x, evento.y)
@@ -1264,14 +1638,14 @@ class App(tk.Tk):
             self._ridisegna_3d()
 
     def _ridisegna_3d(self):
+        self._attesa_anteprima = None
         if self._ultimo_disegno is None:
             return
-        X, Y, Z, drivers, raggio = self._ultimo_disegno
         evidenziati = {c: "sel" for c in self.selezionati}
         if self._sotto_cursore and self._sotto_cursore[0] not in self.selezionati:
             evidenziati[self._sotto_cursore[0]] = "hover"
-        self._selezionabili = disegna_cassa(self.ax3d, X, Y, Z, drivers, raggio,
-                                            frozenset(self.nascosti), evidenziati)
+        self._selezionabili = disegna_cassa(self.ax3d, self._ultimo_disegno, frozenset(self.nascosti),
+                                            evidenziati, self.sezione, self._anteprima, self._limiti)
         self.canvas3d.draw_idle()
         self.cubo.disegna(self.ax3d.elev, self.ax3d.azim)
 
@@ -1292,19 +1666,27 @@ class App(tk.Tk):
         self.canvas3d.mpl_connect("button_press_event", self._mouse_premuto)
         self.canvas3d.mpl_connect("button_release_event", self._mouse_rilasciato)
         self.canvas3d.mpl_connect("motion_notify_event", self._mouse_mosso)
+        self.canvas3d.mpl_connect("scroll_event", self._rotella)
         self.cubo = CuboVista(interno, self.f_titolo, self._imposta_vista)
         self.cubo.place(relx=1.0, x=-10, y=10, anchor="ne")
 
         # MOSTRA / NASCONDI in alto a sinistra, suggerimento in basso
         comandi = self._frame(interno)
         comandi.place(x=10, y=10)
-        Pulsante(comandi, "MOSTRA", self.f_piccolo, 86, comando=self._mostra_tutto).pack(side="left")
+        Pulsante(comandi, "MOSTRA", self.f_piccolo, 86, comando=self._mostra_tutto).grid(row=0, column=0)
         Pulsante(comandi, "NASCONDI", self.f_piccolo, 86, variabile=self.modo_nascondi,
-                 valore="attivo", comando=self._attiva_nascondi).pack(side="left", padx=(6, 0))
+                 valore="attivo", comando=self._attiva_nascondi).grid(row=0, column=1, padx=(6, 0))
+        Pulsante(comandi, "SEZIONE", self.f_piccolo, 86, variabile=self.modo_sezione,
+                 valore="attivo", comando=self._attiva_sezione).grid(row=1, column=0, pady=(6, 0))
+        self.scelta_piano = self._frame(comandi)            # XY / YZ / ZX, visibile solo in sezione
+        for i, nome in enumerate(("XY", "YZ", "ZX")):
+            Pulsante(self.scelta_piano, nome, self.f_piccolo, 40, variabile=self.piano_sezione,
+                     valore=nome).pack(side="left", padx=(0 if i == 0 else 4, 0))
+        self.piano_sezione.trace_add("write", lambda *_: self._cambia_piano())
         self.suggerimento = tk.Label(interno, bg=NERO, fg=ORO_CHIARO, font=self.f_numero, justify="left")
         self.bind("<Return>", self._conferma_nascondi)
         self.bind("<KP_Enter>", self._conferma_nascondi)
-        self.bind("<Escape>", lambda _e: self._esci_nascondi())
+        self.bind("<Escape>", self._esc)
 
         sotto = self._frame(f)
         sotto.grid(row=1, column=0, sticky="ew", pady=(14, 0))
@@ -1323,19 +1705,20 @@ class App(tk.Tk):
         self._etichetta(riga_dim, "mm").grid(row=0, column=6, padx=(6, 0))
 
         self._campo(par, 1, "Spessore muri", "spessore", "mm")
+        self._campo(par, 2, "Guscio (perimetri)", "guscio", "mm")
 
-        self._etichetta(par, "Tipo infill").grid(row=2, column=0, sticky="w", pady=4)
+        self._etichetta(par, "Tipo infill").grid(row=3, column=0, sticky="w", pady=4)
         riga_inf = self._frame(par)
-        riga_inf.grid(row=2, column=1, columnspan=3, sticky="w")
+        riga_inf.grid(row=3, column=1, columnspan=3, sticky="w")
         self.bottoni_infill = []
         for t in TIPI_INFILL:
             b = self._pulsante(riga_inf, t, self.tipo_infill, 90)
             b.pack(side="left", padx=(0, 8))
             self.bottoni_infill.append(b)
 
-        self.campo_infill = self._campo(par, 3, "% infill", "infill", "%")
-        self._campo(par, 4, "Raccordo bordi", "raccordo", "mm")
-        par.columnconfigure(0, minsize=135)
+        self.campo_infill = self._campo(par, 4, "% infill", "infill", "%")
+        self._campo(par, 5, "Raccordo bordi", "raccordo", "mm")
+        par.columnconfigure(0, minsize=150)
 
     # ------------------------------------------------------ pannello driver
     def _pannello_driver(self, genitore):
@@ -1556,6 +1939,8 @@ class App(tk.Tk):
             err.append("le dimensioni devono essere positive")
         if p["spessore"] <= 0 or 2 * p["spessore"] >= min(p["X"], p["Y"], p["Z"]):
             err.append("spessore muri non compatibile con le dimensioni")
+        if not 0 <= p["guscio"] <= p["spessore"] / 2:
+            err.append("guscio tra 0 e metà dello spessore muri")
         if not 0 <= p["infill"] <= 100:
             err.append("% infill tra 0 e 100")
         if p["raccordo"] < 0 or p["raccordo"] > min(p["X"], p["Y"], p["Z"]) / 2:
@@ -1601,10 +1986,32 @@ class App(tk.Tk):
         for gruppo, freq in self.modi.items():
             self.risultati[gruppo].set(f"{freq[0]:.0f}" if freq else "—")
 
-        self._ultimo_disegno = (p["X"], p["Y"], p["Z"], drivers, p["raccordo"])
+        self._ultimo_disegno = self._geometria(p, drivers)
+        if self.sezione and self.sezione[1] > self._ultimo_disegno["dim"][self.sezione[0]]:
+            self.sezione = None                    # la cassa è diventata più piccola del taglio
         self._ridisegna_3d()
         self._crossover = (p["fc1"], p["fc2"])
         self._ridisegna_spettro()
+
+    def _geometria(self, p, drivers):
+        """Tutto ciò che serve per disegnare e sezionare la cassa."""
+        lista = []
+        for numero, d in drivers:
+            d = dict(d, numero=numero)
+            lista.append(d)
+        geo = {
+            "dim": np.array([p["X"], p["Y"], p["Z"]], dtype=float),
+            "t": p["spessore"], "r": p["raccordo"], "guscio": p["guscio"],
+            "infill": p["infill"], "tipo_infill": p["tipo_infill"],
+            "stampabile": MATERIALI[p["materiale"]]["stampabile"],
+            "drivers": lista,
+        }
+        # chiave per riusare le facce di taglio già calcolate se la geometria non cambia
+        geo["chiave"] = (tuple(geo["dim"]), geo["t"], geo["r"], geo["guscio"], geo["infill"],
+                         geo["tipo_infill"], geo["stampabile"],
+                         tuple((d["_faccia"], *d["_uv"], d["foro"], d.get("camera"),
+                                d.get("d_camera"), d.get("sp_camera")) for d in lista))
+        return geo
 
     def _ridisegna_spettro(self):
         if getattr(self, "_crossover", None):
