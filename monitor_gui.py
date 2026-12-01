@@ -2316,14 +2316,32 @@ def modi_piastra_fd(a, b, D, ms, vincolo="Incastrati", dischi=(), n_modi=12, n_l
         I = M * r_fl ** 2 / 4
         Mr[c0 + 1, c0 + 1] += I
         Mr[c0 + 2, c0 + 2] += I
-    # gradi di libertà senza massa (disco fuori griglia o vuoto): piccola massa di sicurezza
-    diag = np.diag(Mr).copy()
-    Mr[np.diag_indices_from(Mr)] = np.where(diag <= 0, ms * A * 1e-3, diag)
+    # gradi di libertà senza massa (nodi dentro un foro, disco vuoto): si eliminano
+    # per condensazione statica, K* = Kmm - Kms Kss⁻¹ Ksm, che è esatta per nodi
+    # senza massa. Con una "massa di sicurezza" il problema diventava mal
+    # condizionato e poteva uscire un modo fasullo a 0 Hz.
+    diag = np.diag(Mr)
+    con_massa = diag > ms * A * 1e-6
+    if not con_massa.all():
+        m_, s_ = np.flatnonzero(con_massa), np.flatnonzero(~con_massa)
+        if len(m_) == 0:                         # campo tutto foro: nessun modo del pannello
+            _CACHE_FD[chiave] = []
+            return []
+        Kss = Kr[np.ix_(s_, s_)]
+        Ksm = Kr[np.ix_(s_, m_)]
+        try:
+            Kr = Kr[np.ix_(m_, m_)] - Ksm.T @ np.linalg.solve(Kss, Ksm)
+        except np.linalg.LinAlgError:
+            Kr = Kr[np.ix_(m_, m_)]
+        Mr = Mr[np.ix_(m_, m_)]
+        Kr = (Kr + Kr.T) / 2
     # problema agli autovalori generalizzato K q = ω² M q (Cholesky di M)
     C = np.linalg.cholesky(Mr)
     Ci = np.linalg.inv(C)
     autovalori = np.linalg.eigvalsh(Ci @ Kr @ Ci.T)
-    f = np.sqrt(np.clip(autovalori, 0, None)) / (2 * np.pi)
+    # un autovalore ~0 o negativo è solo errore numerico: non è un modo vero
+    autovalori = autovalori[autovalori > (2 * np.pi * 1.0) ** 2]
+    f = np.sqrt(autovalori) / (2 * np.pi)
     risultato = [(fi, k + 1) for k, fi in enumerate(np.sort(f)[:n_modi])]
     if len(_CACHE_FD) > 200:
         _CACHE_FD.clear()
