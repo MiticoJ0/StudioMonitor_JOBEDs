@@ -2294,7 +2294,7 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
         pc = Poly3DCollection(poligoni, facecolors=colori, edgecolors=colori, linewidths=0.3)
         pc.set_zorder(1)
         ax.add_collection3d(pc)
-    if "bordo" in tinte:
+    if "bordo" in tinte and geo.get("bordi", True):
         disegna_bagliore(ax, dim, tinte["bordo"], cam, solo_davanti=geo.get("vista_cassa") == "Pieno")
 
     # facce di taglio (bordi delle pareti con perimetri e infill). Sono migliaia di
@@ -3558,6 +3558,7 @@ class App(tk.Tk):
 
         self.colore = tk.StringVar(value="Olografico")      # stile unico dell'app
         self.vista_cassa = tk.StringVar(value="Trasparente")  # "Trasparente" | "Pieno"
+        self.bordi_cassa = tk.StringVar(value="si")           # "si" = spigoli luminosi visibili
         self.export_stl = tk.StringVar(value="Pannelli")      # "Solido unico" | "Pannelli"
         self.driver_reali = tk.BooleanVar(value=False)       # vista con gli STL veri dei driver
         self.driver_reali_txt = tk.StringVar(value="")       # "si" = pulsante acceso
@@ -3606,7 +3607,7 @@ class App(tk.Tk):
             variabili += list(dv.values())
             dv["tipo"].trace_add("write", lambda *_: self.after_idle(self._ricostruisci_linguette))
             dv["camera"].trace_add("write", lambda *_: self.after_idle(self._aggiorna_campi_camera))
-        variabili += [self.colore, self.colore_cassa, self.vista_cassa, self.vincolo, self.metodo]
+        variabili += [self.colore, self.colore_cassa, self.vista_cassa, self.bordi_cassa, self.vincolo, self.metodo]
         self.materiale.trace_add("write", lambda *_: self._proprieta_materiale())
         for var in variabili:
             var.trace_add("write", lambda *_: self._programma_aggiornamento())
@@ -4295,6 +4296,7 @@ class App(tk.Tk):
             "colore": self.colore.get(),
             "colore_cassa": self.colore_cassa.get(),
             "vista_cassa": self.vista_cassa.get(),
+            "bordi_cassa": self.bordi_cassa.get(),
             "export_stl": self.export_stl.get(),
             "vincolo": self.vincolo.get(),
             "metodo": self.metodo.get(),
@@ -4415,6 +4417,7 @@ class App(tk.Tk):
         self._ricostruisci_driver()
         self.colore.set("Olografico")                   # stile unico, qualunque cosa ci sia nel file
         self.vista_cassa.set("Pieno" if c.get("vista_cassa") == "Pieno" else "Trasparente")
+        self.bordi_cassa.set("" if c.get("bordi_cassa") == "" else "si")
         self.export_stl.set("Solido unico" if c.get("export_stl") == "Solido unico" else "Pannelli")
         self.colore_cassa.set(c.get("colore_cassa", "") if re.fullmatch(r"#[0-9a-fA-F]{6}", c.get("colore_cassa", "")) else "")
         self._caricamento = False
@@ -4790,7 +4793,7 @@ class App(tk.Tk):
         """Sola visione: un bindtag davanti a ogni widget della scheda Meccanica
         ferma clic, tastiera e rotella. Restano liberi la vista 3D, i suoi
         pulsanti di visione e il pulsante Driver reali."""
-        liberi = {str(self.canvas3d.get_tk_widget()), str(self.p_reali), str(self.scritta_colore),
+        liberi = {str(self.canvas3d.get_tk_widget()), str(self.p_reali), str(self.p_bordi), str(self.scritta_colore),
                   str(self.cubo), str(self.sfera), str(self.sfera_grande), str(self.riquadro_stampa), str(self.testo_stampa)}
         if not getattr(self, "_blocco_definito", False):
             for ev in ("<Button>", "<ButtonRelease>", "<B1-Motion>", "<Key>", "<MouseWheel>",
@@ -5461,10 +5464,19 @@ class App(tk.Tk):
                                            "Pieno" if self.vista_cassa.get() == "Trasparente" else "Trasparente"))
         self.scritta_colore.place(x=px(10), rely=1.0, y=px(-10), anchor="sw")
         self.vista_cassa.trace_add("write", lambda *_: self.scritta_colore.imposta_testo(self.vista_cassa.get()))
+        # BORDI: accende/spegne gli spigoli luminosi della cassa
+        # (il pulsante scrive "si" nella sua variabile prima del comando: per questo
+        # lo stato vero sta in bordi_cassa e bordi_txt serve solo ad accenderlo)
+        self.bordi_txt = tk.StringVar(value=self.bordi_cassa.get())
+        self.bordi_cassa.trace_add("write", lambda *_: self.bordi_txt.set(self.bordi_cassa.get()))
+        self.p_bordi = Pulsante(interno, "Bordi", self.f_pulsante, 112, variabile=self.bordi_txt,
+                                valore="si", comando=lambda: self.bordi_cassa.set(
+                                    "" if self.bordi_cassa.get() == "si" else "si"))
+        self.p_bordi.place(x=px(130), rely=1.0, y=px(-10), anchor="sw")
         # DRIVER REALI: gli STL caricati nella scheda Elettrica al posto dei dischi; solo visione
         self.p_reali = Pulsante(interno, "Driver reali", self.f_pulsante, 112, variabile=self.driver_reali_txt,
                                 valore="si", comando=self._attiva_driver_reali)
-        self.p_reali.place(x=px(130), rely=1.0, y=px(-10), anchor="sw")
+        self.p_reali.place(x=px(250), rely=1.0, y=px(-10), anchor="sw")
         # STAMPA 3D: riquadro dorato in basso a destra; a sinistra la cassa piccola,
         # a destra il pannello scelto con SELEZIONA, con le guide d'incollaggio
         self.riquadro_stampa = Cornice(interno, raggio=10, margine=4, adatta=True)
@@ -6344,6 +6356,7 @@ class App(tk.Tk):
             "colore": self.colore.get(),
             "colore_cassa": self.colore_cassa.get(),
             "vista_cassa": self.vista_cassa.get(),
+            "bordi": self.bordi_cassa.get() == "si",
         }
         # chiave per riusare le facce di taglio già calcolate se la geometria non cambia
         geo["chiave"] = (tuple(geo["dim"]), geo["t"], geo["r"], geo["triangoli"], geo["bracci"], geo["guscio"], geo["infill"], geo["linea"], geo["cella"],
