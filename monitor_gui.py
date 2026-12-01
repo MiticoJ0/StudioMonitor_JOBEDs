@@ -1055,7 +1055,8 @@ class CellaValore(tk.Canvas):
         super().__init__(genitore, width=larghezza, height=self.h, bg=NERO, highlightthickness=0, bd=0)
         self.var, self.font, self.w, self.colore = variabile, font, larghezza, colore
         self.grassetto = grassetto
-        self._img = immagine_arrotondata(larghezza, self.h, 7, ["#2c271c", "#c2a466", "#3d3524"], NERO_CAMPO)
+        # stesso filo d'oro sfumato delle cornici
+        self._img = immagine_arrotondata(larghezza, self.h, 7, SFUMATURA_BORDO[1:6], NERO_CAMPO)
         self._traccia = variabile.trace_add("write", lambda *_: self._ridisegna())
         self.bind("<Destroy>", lambda _e: self._stacca(), add="+")
         self._ridisegna()
@@ -4392,8 +4393,10 @@ class App(tk.Tk):
         Pulsante(interno, "↻ RICALCOLA", self.f_piccolo, 0, comando=self._ricalcola).place(
             relx=1.0, x=-6, y=4, anchor="ne")
 
-        ris = self._frame(f)
-        ris.grid(row=3, column=0, sticky="ew", padx=4, pady=(12, 0))
+        # tabella dei modi dentro una cornice d'oro con gli angoli decorati
+        cornice_ris = Cornice(f, raggio=12, margine=6, adatta=True)
+        cornice_ris.grid(row=3, column=0, sticky="w", padx=0, pady=(10, 0))
+        ris = cornice_ris.interno
         TitoloCerchi(ris, "MODI NATURALI", self.f_titolo, 20 if TEMA == "Olografico" else 22).grid(
             row=0, column=0, columnspan=8, sticky="w", pady=(0, 4))
         # tabella: per ogni gruppo i primi 5 modi in caselle con il bordo d'oro
