@@ -4932,8 +4932,8 @@ class App(tk.Tk):
         menu.tk_popup(x, y)
 
     def _carica(self, nome):
-        if nome == self.nome_config and not self._modificata():
-            return
+        # si rilegge SEMPRE dal disco, anche se ha lo stesso nome di quella aperta
+        # (prima, con lo stesso nome e niente asterisco, non faceva nulla)
         if not self._ok_perdere_modifiche():
             return
         try:
