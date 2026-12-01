@@ -3128,6 +3128,176 @@ for _classe in (BarraStato, TitoloCerchi, Cornice, Campo, Linguetta, Spunta, Pul
     lega_tema(_classe)
 
 
+# ----------------------------------------------------------------------------
+# ACUSTICA (scheda ELETTRICA): FRD, cassa chiusa/reflex dai T/S, diffrazione
+# del frontale. Le formule sono spiegate nel documento "Scheda Elettrica –
+# come si calcolano Enclosure e Diffraction".
+# ----------------------------------------------------------------------------
+RHO0, C_SUONO = 1.204, 343.0
+GRIGLIA_F = np.geomspace(10.0, 40000.0, int(48 * np.log2(4000.0)) + 1)   # 48 punti per ottava
+
+
+def leggi_frd(percorso):
+    """FRD/ZMA: righe 'frequenza valore [fase]'; salta commenti e intestazioni.
+    Restituisce (f, valore, fase o None)."""
+    righe = []
+    with open(percorso, encoding="utf-8", errors="replace") as fh:
+        for r in fh:
+            r = r.strip()
+            if not r or r[0] in "*;#\"'":
+                continue
+            parti = re.split(r"[\s,;]+", r.replace("\t", " "))
+            try:
+                numeri = [float(x) for x in parti if x]
+            except ValueError:
+                continue                                    # riga di intestazione
+            if len(numeri) >= 2 and numeri[0] > 0:
+                righe.append(numeri[:3])
+    if len(righe) < 3:
+        raise ValueError("nel file non ci sono almeno 3 righe di dati")
+    righe.sort(key=lambda x: x[0])
+    a = np.array([r + [np.nan] * (3 - len(r)) for r in righe])
+    fase = a[:, 2] if np.isfinite(a[:, 2]).all() and np.any(a[:, 2] != 0) else None
+    return a[:, 0], a[:, 1], fase
+
+
+def su_griglia(f, y, griglia=GRIGLIA_F):
+    """Interpolazione lineare nel logaritmo della frequenza; fuori dai dati: bordo."""
+    return np.interp(np.log(griglia), np.log(f), y)
+
+
+def fase_minima(griglia, mag_db):
+    """Fase minima dal modulo (cepstro reale): stesso |H|, fase in gradi."""
+    n = 2 ** 16
+    fl = np.linspace(0, 96000.0, n // 2 + 1)
+    lg, lf = np.log(griglia), np.log(np.maximum(fl, 1.0))
+    m = np.interp(lf, lg, mag_db)
+    # fuori dalla griglia si prosegue con la pendenza dell'ultima ottava (non piatto)
+    k = min(48, len(griglia) - 1)
+    p0 = (mag_db[k] - mag_db[0]) / (lg[k] - lg[0])
+    p1 = (mag_db[-1] - mag_db[-1 - k]) / (lg[-1] - lg[-1 - k])
+    sotto, sopra = lf < lg[0], lf > lg[-1]
+    m[sotto] = mag_db[0] + p0 * (lf[sotto] - lg[0])
+    m[sopra] = mag_db[-1] + p1 * (lf[sopra] - lg[-1])
+    log_h = m / 20.0 * np.log(10.0)
+    spettro = np.concatenate([log_h, log_h[-2:0:-1]])
+    cep = np.fft.ifft(spettro).real
+    piega = np.zeros(n)
+    piega[0], piega[n // 2] = cep[0], cep[n // 2]
+    piega[1:n // 2] = 2 * cep[1:n // 2]
+    hmin = np.exp(np.fft.fft(piega))[: n // 2 + 1]
+    fase = np.unwrap(np.angle(hmin))
+    return np.degrees(np.interp(griglia, fl, fase))
+
+
+def complesso(mag_db, fase_gradi):
+    return 10 ** (np.asarray(mag_db) / 20.0) * np.exp(1j * np.radians(fase_gradi))
+
+
+def ts_completi(ts):
+    """Completa i T/S che si possono ricavare (unità del pannello: L, mm/N, cm², mH, g)."""
+    t = {k: v for k, v in ts.items() if v is not None}
+    if "Qts" not in t and "Qes" in t and "Qms" in t:
+        t["Qts"] = 1 / (1 / t["Qes"] + 1 / t["Qms"])
+    if "Qes" not in t and "Qts" in t and "Qms" in t and t["Qms"] > t["Qts"]:
+        t["Qes"] = 1 / (1 / t["Qts"] - 1 / t["Qms"])
+    if "Vas" not in t and "Cms" in t and "Sd" in t:
+        t["Vas"] = RHO0 * C_SUONO ** 2 * (t["Cms"] * 1e-3) * (t["Sd"] * 1e-4) ** 2 * 1e3
+    return t
+
+
+def risposta_enclosure(ts, Vb_l, f=GRIGLIA_F, porta=None, Qa=100.0, Ql=7.0):
+    """Risposta in cassa dai T/S, in semispazio a 2,83 V / 1 m: complesso con
+    20·log10|H| = dB SPL. Vb_l = None → schermo infinito (nessuna cassa).
+    porta = (diametro_mm, lunghezza_mm) → reflex. Restituisce (H, info)."""
+    t = ts_completi(ts)
+    for k in ("Fs", "Qts", "Qes", "Vas", "Re"):
+        if k not in t or not t[k] or t[k] <= 0:
+            raise ValueError(f"manca {k}")
+    fs, Qts, Qes, Re = t["Fs"], t["Qts"], t["Qes"], t["Re"]
+    Qms = t.get("Qms") or 1 / max(1 / Qts - 1 / Qes, 1e-9)
+    Vas = t["Vas"] / 1e3
+    s = 2j * np.pi * np.asarray(f, dtype=float)
+    info = {}
+    if Vb_l is None or Vb_l <= 0:
+        alfa = 0.0
+    else:
+        alfa = Vas / (Vb_l / 1e3)
+    if porta and porta[0] > 0 and Vb_l:
+        r = porta[0] / 2e3
+        Leff = porta[1] / 1e3 + 1.463 * r
+        fb = C_SUONO / (2 * np.pi) * np.sqrt(np.pi * r ** 2 / (Vb_l / 1e3 * Leff))
+        h = fb / fs
+        T0 = 1 / np.sqrt((2 * np.pi * fs) * (2 * np.pi * fb))
+        a1 = (Ql + h * Qts) / (np.sqrt(h) * Ql * Qts)
+        a2 = (h + (alfa + 1 + h ** 2) * Ql * Qts) / (h * Ql * Qts)
+        a3 = (h * Ql + Qts) / (np.sqrt(h) * Ql * Qts)
+        x = s * T0
+        G = x ** 4 / (x ** 4 + a1 * x ** 3 + a2 * x ** 2 + a3 * x + 1)
+        info.update(tipo="reflex", fb=fb, fc=fb, alfa=alfa)
+    else:
+        k = np.sqrt(1 + alfa)
+        fc = fs * k
+        Qtc = 1 / (1 / (Qes * k) + 1 / (Qms * k) + 1 / Qa)
+        wc = 2 * np.pi * fc
+        G = (s / wc) ** 2 / ((s / wc) ** 2 + s / (Qtc * wc) + 1)
+        info.update(tipo="chiusa" if alfa else "schermo infinito", fc=fc, Qtc=Qtc, alfa=alfa)
+    eta0 = 4 * np.pi ** 2 / C_SUONO ** 3 * fs ** 3 * Vas / Qes
+    L283 = 112.0 + 10 * np.log10(eta0) + 10 * np.log10(8 / Re)
+    Le = (t.get("Le") or 0) / 1e3
+    H = 10 ** (L283 / 20) * G * (Re / (Re + s * Le))
+    info.update(L283=L283, Vas=t["Vas"], Vb=Vb_l)
+    return H, info
+
+
+def _j1(x):
+    """Funzione di Bessel J1 (integrale di Bessel, senza scipy)."""
+    tau = np.linspace(0, np.pi, 97)
+    x = np.atleast_1d(x)[:, None]
+    return np.trapezoid(np.cos(tau - x * np.sin(tau)), tau, axis=1) / np.pi
+
+
+def diffrazione(f, W_mm, H_mm, u_mm, v_mm, Dd_mm, raggio_mm=0.0, distanza_m=1.0, passo_mm=2.0):
+    """Fattore complesso D(f) del frontale W × H con il driver in (u, v):
+    sorgenti secondarie sugli spigoli, ampiezza −1/2, pesi angolari (modello di
+    Vanderkooy), direttività del pistone a 90° e raccordo come passa-basso."""
+    W, H, u, v = W_mm / 1e3, H_mm / 1e3, u_mm / 1e3, v_mm / 1e3
+    L = distanza_m
+    # punti del perimetro (in senso antiorario), divisi in tratti di 'passo'
+    angoli = np.array([[0, 0], [W, 0], [W, H], [0, H], [0, 0]])
+    punti = []
+    for a, b in zip(angoli[:-1], angoli[1:]):
+        n = max(int(np.hypot(*(b - a)) / (passo_mm / 1e3)), 1)
+        t = np.linspace(0, 1, n, endpoint=False)
+        punti.append(a + np.outer(t, b - a))
+    P = np.vstack(punti + [angoli[:1]])
+    rel = P - np.array([u, v])
+    th = np.unwrap(np.arctan2(rel[:, 1], rel[:, 0]))
+    w = np.abs(np.diff(th)) / (2 * np.pi)                      # peso di ogni tratto
+    mezzo = (P[:-1] + P[1:]) / 2 - np.array([u, v])
+    r = np.hypot(mezzo[:, 0], mezzo[:, 1])
+    d = np.sqrt(r ** 2 + L ** 2)
+    f = np.asarray(f, dtype=float)
+    k = 2 * np.pi * f / C_SUONO
+    a = Dd_mm / 2e3
+    ka = np.maximum(k * a, 1e-6)
+    P90 = 2 * _j1(ka) / ka
+    B = 1 / (1 + 1j * f / (C_SUONO / (2 * np.pi * raggio_mm / 1e3))) if raggio_mm > 0 else 1.0
+    somma = (w[None, :] * (L / d)[None, :] * np.exp(-1j * k[:, None] * (r + d - L)[None, :])).sum(axis=1)
+    return 1 - 0.5 * P90 * B * somma
+
+
+def unisci(H_enc, H_frd, f, fm):
+    """Merger: sotto fm la curva T/S (portata al livello dell'FRD in fm), sopra
+    l'FRD, con una dissolvenza di mezza ottava."""
+    i = int(np.argmin(np.abs(f - fm)))
+    delta = np.abs(H_frd[i]) / max(np.abs(H_enc[i]), 1e-12)
+    x = np.log2(f / fm) / 0.5 + 0.5                        # 0 → 1 in mezza ottava
+    m = np.clip(x, 0, 1)
+    m = m * m * (3 - 2 * m)
+    return (1 - m) * H_enc * delta + m * H_frd
+
+
 # Parametri Thiele-Small mostrati per ogni driver nella scheda ELETTRICA
 CAMPI_TS = [("Fs", "Hz"), ("Qts", ""), ("Qes", ""), ("Qms", ""), ("Vas", "L"), ("Re", "Ω"),
             ("Le", "mH"), ("Sd", "cm²"), ("Mms", "g"), ("Cms", "mm/N"), ("BL", "T·m"), ("Xmax", "mm")]
@@ -3425,9 +3595,17 @@ class App(tk.Tk):
         for r, (nome, unita) in enumerate([("Qtc", ""), ("Volume", "L"), ("Qa", ""), ("Ql", ""),
                                            ("Fb", "Hz")], start=1):
             self._etichetta(f, nome, font=self.f_mono_p).grid(row=r, column=0, sticky="w", pady=2)
-            self.ve["cassa_" + nome] = tk.StringVar(value="—")
-            CellaValore(f, self.ve["cassa_" + nome], self.f_numero, 70).grid(row=r, column=1, padx=(8, 4), pady=2)
+            if nome in ("Qa", "Ql"):             # perdite della cassa: si scelgono
+                self.ve["cassa_" + nome] = tk.StringVar(value="100" if nome == "Qa" else "7")
+                self.ve["cassa_" + nome].trace_add("write", lambda *_: self._programma_elettrica())
+                Campo(f, self.ve["cassa_" + nome], 6, self.f_numero).grid(row=r, column=1, padx=(8, 4), pady=2)
+            else:                                # risultati
+                self.ve["cassa_" + nome] = tk.StringVar(value="—")
+                CellaValore(f, self.ve["cassa_" + nome], self.f_numero, 70).grid(row=r, column=1, padx=(8, 4),
+                                                                                  pady=2)
             self._etichetta(f, unita, font=self.f_mono_p).grid(row=r, column=2, sticky="w")
+        self._etichetta(f, "Qtc/Fb del woofer · Qa assorbimento, Ql perdite", font=self.f_mono_p,
+                        fg=ARGENTO_SC).grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
         c = Cornice(corpo, raggio=12, margine=3)
         c.grid(row=2, column=1, sticky="nsew", padx=(0, 8))
@@ -3483,10 +3661,20 @@ class App(tk.Tk):
     def _sezione_driver_el(self, genitore, n, nome):
         """Un driver: titolo, parametri T/S in griglia, a destra i file FRD e ZMA."""
         sez = self._frame(genitore)
-        sez.pack(fill="x", pady=(4, 10))
+        sez.pack(fill="x", pady=(2, 6))
         sez.columnconfigure(1, weight=1)
-        tk.Label(sez, text=f"DRIVER {n} · {nome.upper()}", bg=NERO, fg=ORO_CHIARO,
-                 font=self.f_etichetta).grid(row=0, column=0, sticky="w")
+        testa = self._frame(sez)
+        testa.grid(row=0, column=0, sticky="w")
+        # triangolino nero: apre/chiude la tendina con le tre curve del driver
+        freccia = tk.Label(testa, text="▼", bg=NERO, fg="#14100a", font=(self.f_etichetta[0], 12),
+                           cursor="hand2")
+        freccia.pack(side="left", padx=(0, 6))
+        tk.Label(testa, text=f"DRIVER {n} · {nome.upper()}", bg=NERO, fg=ORO_CHIARO,
+                 font=self.f_etichetta).pack(side="left")
+        tendina = self._frame(sez)
+        self._tendine = getattr(self, "_tendine", {})
+        self._tendine[nome] = {"frame": tendina, "freccia": freccia, "aperta": False, "fig": None}
+        freccia.bind("<Button-1>", lambda _e: self._apri_tendina(nome))
         griglia = self._frame(sez)
         griglia.grid(row=1, column=0, sticky="w", pady=(4, 0))
         for k, (par, unita) in enumerate(CAMPI_TS):
@@ -3495,8 +3683,8 @@ class App(tk.Tk):
             val = TS_DEFAULT.get(nome, {}).get(par)
             self.ve[chiave] = tk.StringVar(value="" if val is None else f"{val:g}")
             self._etichetta(griglia, par, font=self.f_mono_p).grid(row=r, column=3 * cc, sticky="e",
-                                                                   padx=(8 if cc else 0, 4), pady=2)
-            Campo(griglia, self.ve[chiave], 5, self.f_numero).grid(row=r, column=3 * cc + 1, pady=2)
+                                                                   padx=(8 if cc else 0, 4), pady=1)
+            Campo(griglia, self.ve[chiave], 5, self.f_numero).grid(row=r, column=3 * cc + 1, pady=1)
             self._etichetta(griglia, unita, font=self.f_mono_p, fg=ARGENTO_SC).grid(row=r, column=3 * cc + 2,
                                                                                    sticky="w", padx=(3, 0))
         file_f = self._frame(sez)
@@ -3508,6 +3696,8 @@ class App(tk.Tk):
             self.ve[f"{nome}_{tipo}"] = tk.StringVar(value="nessun file")
             Pulsante(riga, tipo, self.f_piccolo, 52,
                      comando=lambda t=tipo: self._carica_file_driver(nome, t)).pack(side="left", padx=(0, 4))
+        for par, _u in CAMPI_TS:
+            self.ve[f"{nome}_{par}"].trace_add("write", lambda *_: self._programma_elettrica())
         for tipo in ("FRD", "ZMA"):
             r = self._frame(file_f)
             r.pack(anchor="w", pady=(4, 0))
@@ -3521,8 +3711,215 @@ class App(tk.Tk):
         percorso = filedialog.askopenfilename(
             title=f"{tipo} – {nome}", filetypes=[(f"File {tipo}", f"*.{tipo.lower()}"), ("Tutti i file", "*.*")])
         if percorso:
+            try:
+                dati = leggi_frd(percorso)
+            except (OSError, ValueError) as ex:
+                Dialogo(self, "File non letto", f"{Path(percorso).name}: {ex}", [("OK", None)])
+                return
             self.ve[f"{nome}_{tipo}"].set(Path(percorso).name)
             self.ve[f"{nome}_{tipo}_percorso"] = percorso
+            self.ve[f"{nome}_{tipo}_dati"] = dati
+            self._programma_elettrica()
+
+    def _apri_tendina(self, nome):
+        """Apre o chiude la tendina del driver: datasheet, enclosure, diffraction."""
+        td = self._tendine[nome]
+        td["aperta"] = not td["aperta"]
+        if td["aperta"]:                     # una tendina alla volta: il riquadro non trabocca
+            for altro, t2 in self._tendine.items():
+                if altro != nome and t2["aperta"]:
+                    self._apri_tendina(altro)
+        with tema("Avorio"):
+            if td["aperta"]:
+                td["freccia"].configure(text="▲")
+                if td["fig"] is None:
+                    riq = Cornice(td["frame"], raggio=10, margine=2)
+                    riq.pack(fill="both", expand=True)
+                    td["fig"] = Figure(figsize=(5.2, 1.3), dpi=100, facecolor=NERO)
+                    td["ax"] = td["fig"].add_subplot(111)
+                    td["canvas"] = FigureCanvasTkAgg(td["fig"], master=riq.interno)
+                    td["canvas"].get_tk_widget().configure(bg=NERO, highlightthickness=0)
+                    td["canvas"].get_tk_widget().pack(fill="both", expand=True)
+                td["frame"].grid(row=2, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+                self._disegna_tendina(nome)
+            else:
+                td["freccia"].configure(text="▼")
+                td["frame"].grid_remove()
+
+    def _programma_elettrica(self):
+        if getattr(self, "_attesa_el", None):
+            self.after_cancel(self._attesa_el)
+        self._attesa_el = self.after(250, self._calcola_elettrica)
+
+    def _ts_driver(self, nome):
+        ts = {}
+        for par, _u in CAMPI_TS:
+            try:
+                ts[par] = float(self.ve[f"{nome}_{par}"].get().replace(",", "."))
+            except ValueError:
+                ts[par] = None
+        return ts
+
+    def _calcola_elettrica(self):
+        """Per ogni driver: FRD del datasheet, risposta in cassa (T/S + volume
+        dalla scheda Meccanica), diffrazione del frontale e curva finale."""
+        self._attesa_el = None
+        f = GRIGLIA_F
+        p, err = self.leggi_parametri()
+        if p is None or err:
+            return
+        drivers, _e, _a = self.leggi_driver(p["X"], p["Y"], p["Z"], p["raccordo"], p["spessore"])
+        dim = (p["X"], p["Y"], p["Z"])
+        t = p["spessore"]
+        try:
+            vol = float(self.volume.get())
+        except ValueError:
+            vol = None
+        try:
+            Qa = float(self.ve["cassa_Qa"].get().replace(",", "."))
+            Ql = float(self.ve["cassa_Ql"].get().replace(",", "."))
+        except ValueError:
+            Qa, Ql = 100.0, 7.0
+        porta = (p["porta_d"], p["porta_l"]) if p.get("porta_d", 0) > 0 else None
+        self._curve_el = {}
+        for i, nome in enumerate(("Woofer", "Midwoofer", "Tweeter")):
+            ts = self._ts_driver(nome)
+            d = drivers[i][1] if i < len(drivers) else None
+            curve, note = {}, []
+            # volume della cassa per questo driver
+            if nome == "Tweeter":
+                Vb, porta_d = None, None                      # retro chiuso: schermo infinito
+            elif d is not None and d.get("camera"):
+                a_n = ASSI_FACCIA[d["_faccia"]][0]
+                Vb = np.pi * (d["d_camera"] / 2) ** 2 * max(dim[a_n] - 2 * t, 0) / 1e6
+                porta_d = None
+            else:
+                Vb, porta_d = vol, porta
+            # datasheet
+            dati = self.ve.get(f"{nome}_FRD_dati")
+            if dati is not None:
+                fr, mag, fase = dati
+                mg = su_griglia(fr, mag)
+                ph = su_griglia(fr, np.degrees(np.unwrap(np.radians(fase)))) if fase is not None else fase_minima(f, mg)
+                curve["datasheet"] = complesso(mg, ph)
+                curve["_range"] = (fr[0], fr[-1])
+            # enclosure
+            try:
+                H, info = risposta_enclosure(ts, Vb, f, porta_d, Qa, Ql)
+                curve["enclosure"] = H
+                curve["_info"] = info
+            except ValueError as ex:
+                note.append(f"enclosure: {ex}")
+            # diffrazione del frontale (faccia su cui sta il driver)
+            if d is not None:
+                _a_n, iu, iv = ASSI_FACCIA[d["_faccia"]]
+                Sd = ts.get("Sd")
+                Dd = 2 * np.sqrt(Sd * 100 / np.pi) if Sd else 0.8 * d["foro"]
+                D = diffrazione(f, dim[iu], dim[iv], d["_uv"][0], d["_uv"][1], Dd, p["raccordo"])
+                curve["D"] = D
+                if "datasheet" in curve:
+                    curve["diffraction"] = curve["datasheet"] * D
+                # curva finale: unione T/S + FRD, poi il frontale
+                if "enclosure" in curve and "datasheet" in curve:
+                    fc = curve["_info"].get("fb") or curve["_info"].get("fc") or 50
+                    fm = float(np.clip(3 * fc, 1.2 * curve["_range"][0], 500))
+                    curve["finale"] = unisci(curve["enclosure"], curve["datasheet"], f, fm) * D
+                    curve["_fm"] = fm
+                elif "enclosure" in curve:
+                    curve["finale"] = curve["enclosure"] * D
+                elif "datasheet" in curve:
+                    curve["finale"] = curve["diffraction"]
+            curve["_note"] = note
+            self._curve_el[nome] = curve
+        # riquadro CASSA: woofer
+        info = self._curve_el["Woofer"].get("_info", {})
+        self.ve["cassa_Qtc"].set(f"{info['Qtc']:.2f}" if "Qtc" in info else "—")
+        self.ve["cassa_Volume"].set(f"{vol:.2f}" if vol else "—")
+        self.ve["cassa_Fb"].set(f"{info['fb']:.1f}" if "fb" in info else "—")
+        self._disegna_risposta_el()
+        for nome, td in getattr(self, "_tendine", {}).items():
+            if td["aperta"]:
+                self._disegna_tendina(nome)
+
+    COLORI_EL = {"Woofer": "#b8572e", "Midwoofer": "#2e6fa8", "Tweeter": "#3f8a3a"}
+
+    def _limiti_db(self, curve):
+        livelli = [20 * np.log10(np.maximum(np.abs(c), 1e-9)) for c in curve]
+        if not livelli:
+            return 60, 100
+        top = max(np.percentile(l[(GRIGLIA_F > 30) & (GRIGLIA_F < 15000)], 99) for l in livelli)
+        top = 5 * np.ceil((top + 4) / 5)
+        return top - 40, top
+
+    def _disegna_risposta_el(self):
+        """Grafico grande: la curva finale di ogni driver."""
+        with tema("Avorio"):
+            ax = self.ax_el
+            self._stile_grafico_el(ax)
+            for t in list(ax.texts):
+                t.remove()
+            tracciate = []
+            for nome, curve in self._curve_el.items():
+                if "finale" in curve:
+                    ax.plot(GRIGLIA_F, 20 * np.log10(np.abs(curve["finale"])), color=self.COLORI_EL[nome],
+                            lw=1.6, label=nome)
+                    tracciate.append(curve["finale"])
+            if tracciate:
+                ax.set_ylim(*self._limiti_db(tracciate))
+                leg = ax.legend(loc="lower center", fontsize=8, frameon=False, ncol=3)
+                for t in leg.get_texts():
+                    t.set_color(ORO)
+            else:
+                ax.text(0.5, 0.5, "inserisci i T/S o carica i file FRD dei driver", transform=ax.transAxes,
+                        ha="center", va="center", color=ARGENTO_SC, fontsize=10)
+            self.canvas_el.draw_idle()
+
+    def _disegna_tendina(self, nome):
+        td = self._tendine[nome]
+        if td["fig"] is None:
+            return
+        curve = getattr(self, "_curve_el", {}).get(nome, {})
+        with tema("Avorio"):
+            ax = td["ax"]
+            ax.clear()
+            ax.set_facecolor("#fbf9ea")
+            for lato in ax.spines.values():
+                lato.set_color(ORO_MEDIO)
+            ax.set_xscale("log")
+            ax.set_xlim(20, 20000)
+            ax.set_xticks([20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000])
+            ax.set_xticklabels(["20", "50", "100", "200", "500", "1k", "2k", "5k", "10k", "20k"])
+            ax.tick_params(colors=ARGENTO_SC, labelsize=7)
+            ax.grid(True, which="major", color=ORO_SCURO, lw=0.5)
+            stili = [("datasheet", "Datasheet", "#7a6a48", "-", 1.2),
+                     ("enclosure", "Enclosure (T/S)", "#b8572e", "--", 1.4),
+                     ("diffraction", "Diffraction", "#2e6fa8", "-", 1.6)]
+            presenti = []
+            for chiave, etich, col, ls, lw in stili:
+                if chiave in curve:
+                    ax.plot(GRIGLIA_F, 20 * np.log10(np.abs(curve[chiave])), color=col, ls=ls, lw=lw, label=etich)
+                    presenti.append(curve[chiave])
+            ax.set_ylim(60, 100)
+            if presenti:
+                ax.set_ylim(*self._limiti_db(presenti))
+                leg = ax.legend(loc="lower right", fontsize=7, frameon=False)
+                for t in leg.get_texts():
+                    t.set_color(ORO)
+            info = curve.get("_info", {})
+            righe = []
+            if info:
+                righe.append(f"{info['tipo']}" + (f" · fc {info['fc']:.0f} Hz" if 'fc' in info and info['tipo'] != 'reflex' else "")
+                             + (f" · Qtc {info['Qtc']:.2f}" if 'Qtc' in info else "")
+                             + (f" · Fb {info['fb']:.0f} Hz" if 'fb' in info else "")
+                             + f" · {info['L283']:.1f} dB a 2,83 V")
+            if "datasheet" not in curve:
+                righe.append("carica il file FRD per datasheet e diffraction")
+            righe += curve.get("_note", [])
+            ax.text(0.01, 0.97, "\n".join(righe), transform=ax.transAxes, ha="left", va="top", fontsize=7,
+                    color=ORO)
+            ax.set_ylabel("dB", color=ORO, fontsize=8)
+            td["fig"].subplots_adjust(left=0.08, right=0.99, top=0.95, bottom=0.2)
+            td["canvas"].draw_idle()
 
     def _carica_stl(self, nome):
         """Sceglie il modello STL di un driver (anteprima in arrivo)."""
@@ -3610,6 +4007,7 @@ class App(tk.Tk):
         if self.scheda.get() == "Elettrica":
             self._pagina_meccanica.pack_forget()
             self._pagina_elettrica.pack(fill="both", expand=True)
+            self._programma_elettrica()          # cassa e frontale presi dalla scheda Meccanica
         else:
             self._pagina_elettrica.pack_forget()
             self._pagina_meccanica.pack(fill="both", expand=True, padx=14, pady=(10, 14))
