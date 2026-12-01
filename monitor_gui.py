@@ -3771,6 +3771,12 @@ class App(tk.Tk):
         # alto quanto il contenuto: sotto restano liberi gli arabeschi dello sfondo
         c = Cornice(corpo, raggio=14, margine=4, adatta=True)
         c.grid(row=0, column=2, rowspan=3, sticky="new")
+        # sotto ai DRIVER: gli arabeschi coi riccioli che cadevano sotto il circuito
+        self._corpo_el, self._cornice_driver = corpo, c
+        self._fil_destra = tk.Label(corpo, bd=0, bg=NERO, highlightthickness=0)
+        self._fil_attesa = None
+        for w in (corpo, c):
+            w.bind("<Configure>", lambda _e: self._programma_fil_destra(), add="+")
         TitoloCerchi(c.interno, "DRIVER", self.f_titolo, 18).pack(anchor="w", pady=(0, 6))
         self.anteprime_stl = {}
         for i, nome in enumerate(("Woofer", "Midwoofer", "Tweeter"), start=1):
@@ -4572,6 +4578,38 @@ class App(tk.Tk):
                                        "fleur" if sotto and sotto[0] == "comp" else "")
             self._disegna_circuito()
 
+    def _programma_fil_destra(self):
+        if self._fil_attesa:
+            self.after_cancel(self._fil_attesa)
+        self._fil_attesa = self.after(150, self._disegna_fil_destra)
+
+    def _disegna_fil_destra(self):
+        """Nello spazio libero sotto il riquadro DRIVER mette il pezzo di filigrana
+        che sta sotto il foglio del CROSSOVER (quello con i riccioli)."""
+        self._fil_attesa = None
+        corpo, c, lab = self._corpo_el, self._cornice_driver, self._fil_destra
+        ts = getattr(self, "tela_schema", None)
+        if ts is None or not corpo.winfo_ismapped():
+            return
+        x0 = c.winfo_x()
+        y0 = c.winfo_y() + c.winfo_height() + px(4)
+        w, h = c.winfo_width(), corpo.winfo_height() - y0
+        if w < 20 or h < 20:
+            lab.place_forget()
+            return
+        W, H = self.winfo_width(), self.winfo_height()
+        cx = ts.winfo_rootx() - self.winfo_rootx() + ts.winfo_width() / 2
+        cy = ts.winfo_rooty() - self.winfo_rooty() + ts.winfo_height() / 2
+        X = int(np.clip(cx - w / 2, 0, max(0, W - w)))
+        Y = int(np.clip(cy - h / 2, 0, max(0, H - h)))
+        with tema(self._tema_xo):
+            tutta = immagine_filigrana(W, H)
+            pezzo = tutta.crop((X, Y, X + w, Y + h))
+            self._fil_img = ImageTk.PhotoImage(pezzo)
+        lab.configure(image=self._fil_img)
+        lab.place(x=x0, y=y0, width=w, height=h)
+        tk.Misc.lower(lab, c)
+
     def _xo_filigrana(self, w, h):
         """Pezzo della filigrana della finestra che cade sotto il foglio del circuito,
         un po' attenuato perché i fili d'oro del circuito restino ben leggibili."""
@@ -4629,9 +4667,6 @@ class App(tk.Tk):
             g = self._xo_passo()
             w, h = t.winfo_width(), t.winfo_height()
             lw = max(1, px(1.8))
-            sfondo = self._xo_filigrana(w, h)                  # arabeschi d'oro in sottofondo
-            if sfondo is not None:
-                t.create_image(0, 0, image=sfondo, anchor="nw")
             for gx in range(1, int(w / g) + 1):              # puntini della griglia
                 for gy in range(1, int(h / g) + 1):
                     t.create_rectangle(gx * g, gy * g, gx * g + 1, gy * g + 1, fill="#1a2d50", outline="")
@@ -4688,6 +4723,7 @@ class App(tk.Tk):
         if self.scheda.get() == "Elettrica":
             self._pagina_meccanica.pack_forget()
             self._pagina_elettrica.pack(fill="both", expand=True)
+            self._programma_fil_destra()
             self._programma_elettrica()          # cassa e frontale presi dalla scheda Meccanica
         else:
             self._pagina_elettrica.pack_forget()
