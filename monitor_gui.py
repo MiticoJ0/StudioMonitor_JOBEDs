@@ -5583,10 +5583,23 @@ class App(tk.Tk):
         self._etichetta(riga, "/").pack(side="left", padx=4)
         self._campi_camera[1].pack(side="left")
         self._etichetta(riga, "mm").pack(side="left", padx=(6, 0))
+        # volume d'aria della camera, calcolato da Ø interno e lunghezza della cassa
+        self.var_vol_camera = getattr(self, "var_vol_camera", None) or tk.StringVar(value="")
+        tk.Label(f, textvariable=self.var_vol_camera, bg=NERO, fg=ARGENTO, font=self.f_numero).grid(
+            row=7, column=0, columnspan=2, sticky="w", pady=(2, 0))
         self._aggiorna_campi_camera()
+        self._mostra_vol_camera()
         f.columnconfigure(0, minsize=100)
 
         self._ricostruisci_linguette()
+
+    def _mostra_vol_camera(self):
+        var = getattr(self, "var_vol_camera", None)
+        if var is None:
+            return
+        attiva = self.driver_vars[self.driver_corrente]["camera"].get() == "1"
+        vol = getattr(self, "_vol_camere", {}).get(self.driver_corrente + 1)
+        var.set(f"Volume camera = {vol:.2f} L" if attiva and vol is not None else "")
 
     def _aggiorna_campi_camera(self):
         attiva = self.driver_vars[self.driver_corrente]["camera"].get() == "1"
@@ -5939,11 +5952,15 @@ class App(tk.Tk):
                                             for L in (p["X"], p["Y"], p["Z"])) / 1e6
         # le camere chiuse occupano volume interno (Ø esterno × lunghezza interna)
         dim = (p["X"], p["Y"], p["Z"])
-        for _n, d in drivers:
+        self._vol_camere = {}
+        for n_d, d in drivers:
             if d["camera"]:
                 R_est = d["d_camera"] / 2 + d["sp_camera"]
                 L_int = dim[ASSI_FACCIA[d["_faccia"]][0]] - 2 * t
                 vol_l -= np.pi * R_est ** 2 * max(L_int, 0) / 1e6
+                # volume d'aria dentro la camera (Ø interno × lunghezza interna)
+                self._vol_camere[n_d] = np.pi * (d["d_camera"] / 2) ** 2 * max(L_int, 0) / 1e6
+        self._mostra_vol_camera()
         self.volume.set(f"{vol_l:.2f}")
 
 
