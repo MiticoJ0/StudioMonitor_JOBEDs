@@ -2032,6 +2032,10 @@ class App(tk.Tk):
         self.pannello_scelto = None
         self.piano_pannello = tk.StringVar(value="XY")
         self._vista_pannello = None         # limiti di zoom della sotto-finestra
+        self._dettaglio = None              # immagine ad alta risoluzione della parte visibile
+        self._attesa_dettaglio = None
+        self._trasposta_pannello = False
+        self._finestra_corrente = None
 
         self._costruisci()
         self._aggiornamento_pendente = None
@@ -2723,22 +2727,13 @@ class App(tk.Tk):
         k, c, ia, ib, finestra, normale, verso_zero = self._dati_sezione_pannello()
         (a0, a1), (b0, b1) = finestra
         h = max(0.04, np.sqrt((a1 - a0) * (b1 - b0) / 1.5e6))      # mm per pixel del calcolo
-        A = np.arange(a0 + h / 2, a1, h)
-        B = np.arange(b0 + h / 2, b1, h)
-        P = np.zeros((len(B), len(A), 3))
-        P[..., k], P[..., ia], P[..., ib] = c, A[None, :], B[:, None]
-        classi = classifica_punti(geo, P)
-        prof = P[..., normale] if verso_zero else geo["dim"][normale] - P[..., normale]
-
-        tavolozza = np.array([[0.03, 0.03, 0.03], COLORE_TAGLIO_PIENO,
-                              COLORE_TAGLIO_INFILL, COLORE_TAGLIO_VUOTO])
-        img = tavolozza[classi]
-        img[(prof > geo["t"] + 1e-6) & (classi != ARIA)] *= 0.4     # pareti di altri pannelli: attenuate
+        img, (ea, eb) = self._immagine_sezione(geo, (a0, a1), (b0, b1), h, 1)
 
         # asse lungo sempre in orizzontale (la sotto-finestra è più larga che alta)
-        estensioni = [(a0, a0 + len(A) * h), (b0, b0 + len(B) * h)]
+        estensioni = [ea, eb]
         assi = [ia, ib]
-        if (b1 - b0) > (a1 - a0):
+        self._trasposta_pannello = (b1 - b0) > (a1 - a0)
+        if self._trasposta_pannello:
             img = img.transpose(1, 0, 2)
             estensioni.reverse()
             assi.reverse()
@@ -2746,6 +2741,7 @@ class App(tk.Tk):
 
         ax = self.ax_pannello
         ax.clear()
+        self._dettaglio = None
         ax.set_facecolor(NERO)
         ax.imshow(img, origin="lower", extent=(o0, o1, v0, v1), interpolation="nearest", aspect="equal")
         if self._vista_pannello is None:
@@ -2771,7 +2767,74 @@ class App(tk.Tk):
         self.titolo_pannello.configure(
             text=f"{self.pannello_scelto.upper()} · {nomi[k]} = {c:.0f} mm")
         self.info_pannello.configure(text="rotella = zoom · trascina = sposta")
+        self._finestra_corrente = ((a0, a1), (b0, b1), h)
+        self.canvas_pannello.draw()
+        self._dettaglio_pannello()
+
+    def _immagine_sezione(self, geo, intervallo_a, intervallo_b, h, ss):
+        """Immagine RGB della sezione del pannello scelto su un rettangolo (assi a, b del
+        piano), con pixel di lato h [mm]. ss > 1: ogni pixel è la media di ss×ss punti,
+        così i bordi curvi (fori, anelli, gyroid) escono sfumati e non a scalini.
+        Restituisce (immagine (nb, na, 3), estensioni reali dei due assi)."""
+        k, c, ia, ib, _fin, normale, verso_zero = self._dati_sezione_pannello()
+        (a0, a1), (b0, b1) = intervallo_a, intervallo_b
+        na, nb = max(1, int(np.ceil((a1 - a0) / h))), max(1, int(np.ceil((b1 - b0) / h)))
+        hs = h / ss
+        A = a0 + (np.arange(na * ss) + 0.5) * hs
+        B = b0 + (np.arange(nb * ss) + 0.5) * hs
+        P = np.zeros((len(B), len(A), 3))
+        P[..., k], P[..., ia], P[..., ib] = c, A[None, :], B[:, None]
+        classi = classifica_punti(geo, P)
+        prof = P[..., normale] if verso_zero else geo["dim"][normale] - P[..., normale]
+        tavolozza = np.array([[0.03, 0.03, 0.03], COLORE_TAGLIO_PIENO,
+                              COLORE_TAGLIO_INFILL, COLORE_TAGLIO_VUOTO])
+        img = tavolozza[classi]
+        img[(prof > geo["t"] + 1e-6) & (classi != ARIA)] *= 0.4     # pareti di altri pannelli: attenuate
+        if ss > 1:
+            img = img.reshape(nb, ss, na, ss, 3).mean(axis=(1, 3))
+        return img, ((a0, a0 + na * h), (b0, b0 + nb * h))
+
+    def _dettaglio_pannello(self):
+        """Ricalcola solo la parte visibile alla risoluzione dello schermo (con
+        antialiasing), sopra l'immagine di base: dopo zoom e spostamenti i bordi
+        restano netti invece di diventare scalini."""
+        self._attesa_dettaglio = None
+        if not self.pannello_scelto or self._ultimo_disegno is None or self._vista_pannello is None:
+            return
+        ax = self.ax_pannello
+        (fa, fb, h_base) = self._finestra_corrente
+        (x0, x1), (y0, y1) = ax.get_xlim(), ax.get_ylim()
+        bb = ax.get_window_extent()
+        if bb.width < 10 or bb.height < 10:
+            return
+        h = max((x1 - x0) / bb.width, (y1 - y0) / bb.height)          # mm per pixel dello schermo
+        vis = [(x0, x1), (y0, y1)]
+        if self._trasposta_pannello:
+            vis.reverse()                                               # torna agli assi (a, b)
+        ra = (max(fa[0], vis[0][0]), min(fa[1], vis[0][1]))
+        rb = (max(fb[0], vis[1][0]), min(fb[1], vis[1][1]))
+        if self._dettaglio is not None:
+            self._dettaglio.remove()
+            self._dettaglio = None
+        if ra[1] <= ra[0] or rb[1] <= rb[0]:
+            self.canvas_pannello.draw_idle()
+            return
+        img, (ea, eb) = self._immagine_sezione(self._ultimo_disegno, ra, rb, h, 3)
+        est = [ea, eb]
+        if self._trasposta_pannello:
+            img = img.transpose(1, 0, 2)
+            est.reverse()
+        (o0, o1), (v0, v1) = est
+        self._dettaglio = ax.imshow(img, origin="lower", extent=(o0, o1, v0, v1),
+                                    interpolation="nearest", aspect="equal", zorder=2)
+        ax.set_xlim(x0, x1)
+        ax.set_ylim(y0, y1)
         self.canvas_pannello.draw_idle()
+
+    def _programma_dettaglio(self):
+        if getattr(self, "_attesa_dettaglio", None):
+            self.after_cancel(self._attesa_dettaglio)
+        self._attesa_dettaglio = self.after(150, self._dettaglio_pannello)
 
     def _rotella_pannello(self, evento):
         if evento.inaxes is not self.ax_pannello or self._vista_pannello is None:
@@ -2783,6 +2846,7 @@ class App(tk.Tk):
         self.ax_pannello.set_xlim(*self._vista_pannello[0])
         self.ax_pannello.set_ylim(*self._vista_pannello[1])
         self.canvas_pannello.draw_idle()
+        self._programma_dettaglio()
 
     def _premi_pannello(self, evento):
         if evento.inaxes is self.ax_pannello:
@@ -2800,6 +2864,7 @@ class App(tk.Tk):
         self.ax_pannello.set_xlim(*self._vista_pannello[0])
         self.ax_pannello.set_ylim(*self._vista_pannello[1])
         self.canvas_pannello.draw_idle()
+        self._programma_dettaglio()
 
     def _mostra_suggerimento(self):
         riga = f"Sotto il cursore: {self._sotto_cursore[1]}" if self._sotto_cursore else "Passa sopra una parte"
