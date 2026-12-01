@@ -127,7 +127,7 @@ imposta_tema("Olografico")
 # valori tipici: si possono correggere nei campi E, ρ, ν dell'interfaccia.
 MATERIALI = {
     "PETG":    {"stampabile": True,  "E": 2.0,  "rho": 1270, "nu": 0.38},
-    "PA6-CF":  {"stampabile": True,  "E": 5.46, "rho": 1200, "nu": 0.35},   # Bambu: modulo a flessione X-Y
+    "PA6-CF":  {"stampabile": True,  "E": 4.43, "rho": 1090, "nu": 0.38},   # come Bambu_PA6-CF.xml di Ansys
     "PC":      {"stampabile": True,  "E": 2.3,  "rho": 1200, "nu": 0.37},
     "Betulla": {"stampabile": False, "E": 9.0,  "rho": 680,  "nu": 0.30},
 }
