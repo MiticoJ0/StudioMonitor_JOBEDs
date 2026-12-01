@@ -1915,8 +1915,7 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
 
 
 def disegna_bagliore(ax, dim, colore):
-    """Tema Olografico: spigoli luminosi della cassa (alone largo e tenue + filo
-    chiaro) e un pulviscolo di punti di luce attorno, sempre uguale (seme fisso)."""
+    """Tema Olografico: spigoli luminosi della cassa (alone largo e tenue + filo chiaro)."""
     X, Y, Z = dim
     v = np.array([[x, y, z] for x in (0, X) for y in (0, Y) for z in (0, Z)], dtype=float)
     spigoli = [(i, j) for i in range(8) for j in range(i + 1, 8) if np.count_nonzero(v[i] != v[j]) == 1]
@@ -1925,15 +1924,6 @@ def disegna_bagliore(ax, dim, colore):
         for lw, a in ((7, 0.07), (3.5, 0.16), (1.2, 0.95)):
             ax.plot(P[:, 0], P[:, 1], P[:, 2], color=colore, lw=lw, alpha=a, zorder=30,
                     solid_capstyle="round")
-    rng = np.random.default_rng(7)
-    n = 70
-    c = np.array([X, Y, Z]) / 2
-    P = c + (rng.random((n, 3)) - 0.5) * np.array([X, Y, Z]) * 1.9
-    dimensioni = rng.random(n) ** 3 * 14 + 1
-    ax.scatter(P[:, 0], P[:, 1], P[:, 2], s=dimensioni * 4, color=colore, alpha=0.06, zorder=31,
-               depthshade=False, linewidths=0)
-    ax.scatter(P[:, 0], P[:, 1], P[:, 2], s=dimensioni * 0.6, color=(0.92, 0.98, 1.0),
-               alpha=0.75, zorder=32, depthshade=False, linewidths=0)
 
 
 def inviluppo_convesso(P):
