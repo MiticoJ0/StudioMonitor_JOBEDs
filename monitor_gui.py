@@ -2986,7 +2986,7 @@ class App(tk.Tk):
             w.destroy()
         cv = self._variabili_custom(faccia)
         piccolo = self.f_piccolo
-        TitoloCerchi(f, NOMI_FACCE[faccia].upper().replace(" ", "\n", 1), self.f_titolo, 14).grid(
+        TitoloCerchi(f, NOMI_FACCE[faccia].upper().replace(" ", "\n", 1), self.f_titolo, 13).grid(
             row=0, column=0, columnspan=2, sticky="w")
         Spunta(f, "Custom infill", cv["attivo"], self.f_etichetta).grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(6, 4))
@@ -3506,7 +3506,7 @@ class App(tk.Tk):
         f = cornice.interno
         testa = self._frame(f)
         testa.pack(fill="x")
-        TitoloCerchi(testa, "PANNELLI\nDI\nRINFORZO", self.f_titolo, 16).pack(side="left")
+        TitoloCerchi(testa, "PANNELLI\nDI\nRINFORZO", self.f_titolo, 13).pack(side="left")
         Pulsante(testa, "+", self.f_pulsante, 30, comando=self._aggiungi_rinforzo).pack(side="right")
 
         # area scorrevole con la rotella
