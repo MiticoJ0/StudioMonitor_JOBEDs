@@ -3270,6 +3270,15 @@ class App(tk.Tk):
         if TEMA == "Olografico":                    # arabeschi dorati negli spazi tra i riquadri
             sfondo_filigrana(self, self)            # gli altri contenitori la mettono in _frame
 
+    def _mostra_guide(self, visibile):
+        """Box GUIDE accanto ai rinforzi; si nasconde quando c'è il menu del pannello."""
+        if visibile:
+            self._blocco_centro.columnconfigure(1, weight=1, uniform="metà")
+            self._riquadro_guide.grid()
+        else:
+            self._riquadro_guide.grid_remove()
+            self._blocco_centro.columnconfigure(1, weight=0, uniform="")
+
     def _cambia_scheda(self):
         """Mostra la pagina della scheda scelta in alto."""
         if self.scheda.get() == "Elettrica":
@@ -3808,6 +3817,7 @@ class App(tk.Tk):
         self.slide_densita.place_forget()
         self.slide_perimetri.place_forget()
         self.menu_pannello.pack_forget()
+        self._mostra_guide(True)
         self.ax3d.set_position([0.0, 0.0, 0.36 if self.modo_stampa.get() else 1.0, 1.0])
         self.canvas3d.get_tk_widget().configure(cursor="")
         self.suggerimento.place_forget()
@@ -3853,8 +3863,9 @@ class App(tk.Tk):
         self.var_perimetri_fori.set(int(cfg.get("perimetri", 0)))
         self._carico_slide = False
         y = px(10) + self.cubo.winfo_reqheight() + int(self.winfo_fpixels("2c"))
-        self.slide_perimetri.place(relx=1.0, x=px(-10), y=y, anchor="ne", relheight=1.0, height=-(y + px(10)))
-        self.slide_densita.place(relx=1.0, x=px(-92), y=y, anchor="ne", relheight=1.0, height=-(y + px(10)))
+        basso = self.riquadro_stampa.winfo_reqheight() + px(20)     # sopra il riquadro STAMPA 3D
+        self.slide_perimetri.place(relx=1.0, x=px(-10), y=y, anchor="ne", relheight=1.0, height=-(y + basso))
+        self.slide_densita.place(relx=1.0, x=px(-92), y=y, anchor="ne", relheight=1.0, height=-(y + basso))
 
     def _slide_fori_cambiato(self):
         if self._carico_slide or not self.pannello_scelto:
@@ -3923,7 +3934,8 @@ class App(tk.Tk):
         self._nota_custom.grid(row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self._faccia_menu = faccia
         if not self.menu_pannello.winfo_ismapped():
-            self.menu_pannello.pack(side="left", fill="y", padx=(10, 0), before=self._tela_rinforzi.master.master.master)
+            self.menu_pannello.pack(side="left", fill="y", padx=(10, 0), before=self._blocco_centro)
+            self._mostra_guide(False)        # le guide lasciano il posto al menu del pannello
         self._stato_menu_pannello()
 
     def _stato_menu_pannello(self):
@@ -4365,6 +4377,7 @@ class App(tk.Tk):
         drv.pack(side="right", anchor="n")
         self._pannello_driver(drv)
         centro = self._frame(sotto)                       # tra parametri e driver
+        self._blocco_centro = centro                      # rinforzi + guide
         centro.pack(side="right", fill="both", expand=True, padx=(10, 14))
         centro.columnconfigure(0, weight=1, uniform="metà")
         centro.columnconfigure(1, weight=1, uniform="metà")
@@ -4374,6 +4387,7 @@ class App(tk.Tk):
         self._pannello_rinforzi(rinf)
         gui = self._frame(centro)                         # guide d'incollaggio: metà a destra
         gui.grid(row=0, column=1, sticky="nsew")
+        self._riquadro_guide = gui
         self._pannello_guide(gui)
         # sotto-menu del pannello scelto con SELEZIONA (a sinistra dei rinforzi)
         self.menu_pannello = Cornice(sotto, raggio=12, margine=2)
