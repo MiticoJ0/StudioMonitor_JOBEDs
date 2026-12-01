@@ -1171,10 +1171,26 @@ class CuboVista(tk.Canvas):
         self.itemconfigure("t_" + nome, fill=ORO_CHIARO if acceso else ORO)
 
 
+def colore_sfera(x, y):
+    """Colore della sfera nel punto (x, y) del disco unitario.
+    - anello esterno (r > 0,86): scala di grigi, dal bianco al nero girando;
+    - dentro: la tinta gira attorno al centro; dal centro a metà raggio il colore
+      parte dal bianco e si satura, da metà raggio all'anello si scurisce."""
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    r = np.hypot(x, y)
+    ang = (np.arctan2(-y, x) / (2 * np.pi)) % 1.0
+    k = np.clip(r / 0.86, 0, 1)
+    sat = np.clip(k / 0.5, 0, 1)
+    val = np.where(k <= 0.5, 1.0, 1.0 - 0.8 * (k - 0.5) / 0.5)
+    rgb = matplotlib.colors.hsv_to_rgb(np.stack([ang, sat, val], -1))
+    grigio = (1.0 - ang)[..., None] * np.ones(3)
+    return np.where((r > 0.86)[..., None], grigio, rgb)
+
+
 class SferaColori(tk.Canvas):
-    """Piccola sfera con tutti i colori: la tinta gira attorno al centro, al centro
-    il colore sbiadisce verso il bianco, un'ombra e un riflesso la fanno sembrare
-    una sfera. Clic = colore della cassa; tasto destro = colore del tema."""
+    """Sfera dei colori: tutte le tinte, chiare e scure, più un anello di grigi
+    dal bianco al nero. Clic = colore della cassa (esattamente quello sotto il
+    cursore); tasto destro = colore del tema."""
 
     def __init__(self, genitore, diametro, al_clic):
         super().__init__(genitore, width=diametro + 2, height=diametro + 2, bg=NERO,
@@ -1184,20 +1200,18 @@ class SferaColori(tk.Canvas):
         n = diametro * ss
         y, x = (np.mgrid[0:n, 0:n] + 0.5) / n * 2 - 1
         r = np.hypot(x, y)
-        tinta = (np.arctan2(-y, x) / (2 * np.pi)) % 1.0
-        rgb = matplotlib.colors.hsv_to_rgb(np.stack([tinta, np.clip(r, 0, 1), np.ones_like(r)], -1))
-        nz = np.sqrt(np.clip(1 - r ** 2, 0, 1))            # normale della sfera verso chi guarda
-        luce = 0.55 + 0.45 * np.clip(nz * 0.8 - 0.35 * x - 0.35 * y, 0, 1)
-        rif = np.exp(-((x + 0.35) ** 2 + (y + 0.4) ** 2) / 0.05)[..., None] * 0.5
-        rgb = np.clip(rgb * luce[..., None] + rif, 0, 1)
+        rgb = colore_sfera(x, y)
+        # solo un riflesso leggero: i colori restano quelli che si scelgono
+        rif = np.exp(-((x + 0.35) ** 2 + (y + 0.4) ** 2) / 0.04)[..., None] * 0.22
+        rgb = np.clip(rgb + rif, 0, 1)
         sfondo = np.array(matplotlib.colors.to_rgb(NERO))
-        dentro = (r <= 1)[..., None]
-        img = (np.where(dentro, rgb, sfondo) * 255).astype(np.uint8)
+        img = (np.where((r <= 1)[..., None], rgb, sfondo) * 255).astype(np.uint8)
         pil = Image.fromarray(img).resize((diametro, diametro), Image.LANCZOS)
         self._img = ImageTk.PhotoImage(pil)
         self.create_image(1, 1, image=self._img, anchor="nw")
         self.create_oval(1, 1, diametro, diametro, outline=ORO_MEDIO)
         self.bind("<Button-1>", self._clic)
+        self.bind("<B1-Motion>", self._clic)
         self.bind("<Button-3>", lambda _e: self.al_clic(""))
 
     def _clic(self, e):
@@ -1206,9 +1220,9 @@ class SferaColori(tk.Canvas):
         r = np.hypot(x, y)
         if r > 1.05:
             return
-        tinta = (np.arctan2(-y, x) / (2 * np.pi)) % 1.0
-        rgb = matplotlib.colors.hsv_to_rgb([tinta, min(r, 1.0), 1.0])
-        self.al_clic(matplotlib.colors.to_hex(rgb))
+        if r > 1:
+            x, y = x / r, y / r
+        self.al_clic(matplotlib.colors.to_hex(colore_sfera(x, y)))
 
 
 class SceltaQuadretti(tk.Canvas):
@@ -5387,7 +5401,7 @@ class App(tk.Tk):
         self.cubo.place(relx=1.0, x=px(-10), y=px(10), anchor="ne")
         # sfera dei colori sotto ⌂ ISO, larga quanto la scritta
         larghezza_iso = tkfont.Font(root=self, font=(self.f_titolo[0], 8, "bold")).measure("⌂ ISO")
-        self.sfera = SferaColori(interno, max(18, larghezza_iso), self._scegli_colore_cassa)
+        self.sfera = SferaColori(interno, int(1.6 * max(18, larghezza_iso)), self._scegli_colore_cassa)
         self.sfera.place(relx=1.0, x=px(-10) - self.cubo.winfo_reqwidth() / 2, y=px(12) + self.cubo.winfo_reqheight(),
                          anchor="n")
         # cursori dei fori del pannello scelto (compaiono con SELEZIONA, 2 cm sotto ⌂ ISO)
