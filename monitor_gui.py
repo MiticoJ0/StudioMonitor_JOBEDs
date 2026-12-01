@@ -114,7 +114,7 @@ def imposta_tema(nome):
     })
 
 
-imposta_tema("Orokin")
+imposta_tema("Olografico")
 
 
 # ----------------------------------------------------------------------------
@@ -1890,6 +1890,11 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
     colori = (0.55 + 0.45 * np.abs(normali @ luce))[:, None] * colori
     poligoni, colori = taglia_poligoni(quad, colori, piani)
 
+    if geo.get("vista_cassa") == "Pieno":           # cassa piena: niente trasparenza
+        if tinte.pop("alpha", None) is not None and not geo.get("colore_cassa"):
+            # il vetro olografico pieno sarebbe troppo chiaro: blu più profondo
+            tinte["esterno"] = tuple(np.array(tinte["esterno"]) * 0.62)
+            tinte["interno"] = tuple(np.array(tinte["interno"]) * 0.62)
     if poligoni and "alpha" in tinte:              # vetro olografico: facce trasparenti
         rgba = np.column_stack([np.clip(colori, 0, 1), np.full(len(colori), tinte["alpha"])])
         pc = Poly3DCollection(poligoni, facecolors=rgba, edgecolors="none", linewidths=0)
@@ -1905,7 +1910,7 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
         pc.set_zorder(1)
         ax.add_collection3d(pc)
     if "bordo" in tinte:
-        disegna_bagliore(ax, dim, tinte["bordo"], cam)
+        disegna_bagliore(ax, dim, tinte["bordo"], cam, solo_davanti=geo.get("vista_cassa") == "Pieno")
 
     # facce di taglio (bordi delle pareti con perimetri e infill). Sono migliaia di
     # rettangoli sottili che si toccano: vanno disegnati SENZA antialiasing, altrimenti
@@ -1964,7 +1969,7 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
     return selezionabili
 
 
-def disegna_bagliore(ax, dim, colore, cam):
+def disegna_bagliore(ax, dim, colore, cam, solo_davanti=False):
     """Tema Olografico: spigoli luminosi della cassa (alone largo e tenue + filo chiaro).
     Gli spigoli sul retro (entrambe le facce vicine girate dall'altra parte) si vedono
     attraverso il vetro ma più tenui e SOTTO i driver, che li coprono."""
@@ -1977,6 +1982,8 @@ def disegna_bagliore(ax, dim, colore, cam):
         for k in np.flatnonzero(P[0] == P[1]):          # le due facce che si incontrano qui
             normale = -1.0 if P[0][k] == 0 else 1.0
             davanti |= normale * cam[k] > 1e-6
+        if solo_davanti and not davanti:               # cassa piena: gli spigoli dietro non si vedono
+            continue
         scala, z = (1.0, 30) if davanti else (0.35, 15)
         for lw, a in ((7, 0.07), (3.5, 0.16), (1.2, 0.95)):
             ax.plot(P[:, 0], P[:, 1], P[:, 2], color=colore, lw=lw, alpha=a * scala, zorder=z,
@@ -2659,7 +2666,8 @@ class App(tk.Tk):
             self.driver_vars.append(dv)
         self.driver_corrente = 0
 
-        self.colore = tk.StringVar(value="Nero")
+        self.colore = tk.StringVar(value="Olografico")      # stile unico dell'app
+        self.vista_cassa = tk.StringVar(value="Trasparente")  # "Trasparente" | "Pieno"
         self.colore_cassa = tk.StringVar(value="")     # "" = colore del tema, altrimenti "#rrggbb"
         self.rinforzi = []                  # lista di dizionari di StringVar
         self.custom = {}                    # faccia -> variabili dell'infill custom del pannello
@@ -2702,13 +2710,12 @@ class App(tk.Tk):
             variabili += list(dv.values())
             dv["tipo"].trace_add("write", lambda *_: self.after_idle(self._ricostruisci_linguette))
             dv["camera"].trace_add("write", lambda *_: self.after_idle(self._aggiorna_campi_camera))
-        variabili += [self.colore, self.colore_cassa, self.vincolo, self.metodo]
+        variabili += [self.colore, self.colore_cassa, self.vista_cassa, self.vincolo, self.metodo]
         self.materiale.trace_add("write", lambda *_: self._proprieta_materiale())
         for var in variabili:
             var.trace_add("write", lambda *_: self._programma_aggiornamento())
         if ripristino is None:
-            colore = leggi_impostazioni().get("colore", "Nero")
-            self.colore.set(colore if colore in ("Bianco", "Nero") else "Nero")
+            self.colore.set("Olografico")
             self._istantanea = self.configurazione()
         if ripristino:                             # riaperta dopo un cambio di tema
             self.applica_configurazione(ripristino["config"])
@@ -2814,6 +2821,7 @@ class App(tk.Tk):
             "driver": [{k: var.get() for k, var in dv.items()} for dv in self.driver_vars],
             "colore": self.colore.get(),
             "colore_cassa": self.colore_cassa.get(),
+            "vista_cassa": self.vista_cassa.get(),
             "vincolo": self.vincolo.get(),
             "metodo": self.metodo.get(),
             "pannelli_custom": {f: {k: var.get() for k, var in cv.items()} for f, cv in self.custom.items()},
@@ -2832,13 +2840,14 @@ class App(tk.Tk):
             "n_driver": N_DRIVER_DEFAULT,
             "driver": [{k: valore_driver_default(d, k) for k in ["tipo", "camera"] + CAMPI_DRIVER}
                        for d in DRIVER_DEFAULT[:MAX_DRIVER]],
-            "colore": "Nero",
+            "colore": "Olografico",
             "vincolo": VINCOLI[0],
             "metodo": METODI[0],
             "pannelli_custom": {},
             "rinforzi": [],
             "fori_pannelli": {},
             "colore_cassa": "",
+            "vista_cassa": "Trasparente",
         }
 
     def applica_configurazione(self, c):
@@ -2867,10 +2876,8 @@ class App(tk.Tk):
         self.n_driver.set(max(1, min(MAX_DRIVER, int(c.get("n_driver", N_DRIVER_DEFAULT)))))
         self.driver_corrente = 0
         self._ricostruisci_driver()
-        if c.get("colore") in ("Bianco", "Nero"):
-            self.colore.set(c["colore"])
-        elif c.get("colore") == "Olografico":          # tema tolto: diventa Nero
-            self.colore.set("Nero")
+        self.colore.set("Olografico")                   # stile unico, qualunque cosa ci sia nel file
+        self.vista_cassa.set("Pieno" if c.get("vista_cassa") == "Pieno" else "Trasparente")
         self.colore_cassa.set(c.get("colore_cassa", "") if re.fullmatch(r"#[0-9a-fA-F]{6}", c.get("colore_cassa", "")) else "")
         self._caricamento = False
         self.custom = {}
@@ -3741,13 +3748,14 @@ class App(tk.Tk):
         self.piano_sezione.trace_add("write", lambda *_: self._cambia_piano())
         self.suggerimento = tk.Label(interno, bg=NERO, fg=ORO_CHIARO, font=self.f_numero, justify="left")
         # colore del filamento: scritta in basso a sinistra, oro al passaggio, clic = cambia
-        self.scritta_colore = tk.Label(interno, textvariable=self.colore, bg=NERO, fg=T("#ffffff"),
+        self.scritta_colore = tk.Label(interno, textvariable=self.vista_cassa, bg=NERO, fg=T("#ffffff"),
                                        font=self.f_pulsante, cursor="hand2")
         self.scritta_colore.place(x=12, rely=1.0, y=-10, anchor="sw")
-        self.scritta_colore.bind("<Enter>", lambda _e: self.scritta_colore.configure(fg=ORO_CHIARO))
+        # clic: cassa di vetro (si vede attraverso) oppure tutta piena
+        self.scritta_colore.bind("<Enter>", lambda _e: self.scritta_colore.configure(fg=ORO_MEDIO))
         self.scritta_colore.bind("<Leave>", lambda _e: self.scritta_colore.configure(fg=T("#ffffff")))
-        self.scritta_colore.bind("<Button-1>", lambda _e: self.colore.set(
-            "Bianco" if self.colore.get() == "Nero" else "Nero"))
+        self.scritta_colore.bind("<Button-1>", lambda _e: self.vista_cassa.set(
+            "Pieno" if self.vista_cassa.get() == "Trasparente" else "Trasparente"))
         self.bind("<Return>", self._conferma_nascondi)
         self.bind("<KP_Enter>", self._conferma_nascondi)
         self.bind("<Escape>", self._esc)
@@ -4479,6 +4487,7 @@ class App(tk.Tk):
             "fori_pannelli": {f: dict(cfg) for f, cfg in self.fori_pannelli.items()},
             "colore": self.colore.get(),
             "colore_cassa": self.colore_cassa.get(),
+            "vista_cassa": self.vista_cassa.get(),
         }
         # chiave per riusare le facce di taglio già calcolate se la geometria non cambia
         geo["chiave"] = (tuple(geo["dim"]), geo["t"], geo["r"], geo["triangoli"], geo["bracci"], geo["guscio"], geo["infill"], geo["linea"], geo["cella"],
@@ -4545,10 +4554,7 @@ def main():
             percorso.unlink()
         except (OSError, ValueError):
             ripristino = None
-    if ripristino:
-        imposta_tema("Orokin")
-    else:
-        imposta_tema("Orokin")
+    imposta_tema("Olografico")              # stile unico dell'app
     App(ripristino).mainloop()
 
 
