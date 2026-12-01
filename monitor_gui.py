@@ -2122,10 +2122,7 @@ def disegna_stl_driver(ax, X, Y, Z, d, tri, cam, massimo=9000):
     luce /= np.linalg.norm(luce)
     lum = 0.3 + 0.7 * np.abs(nrm @ luce)
     base = np.array(matplotlib.colors.to_rgb("#b9a37a"))
-    pc = Poly3DCollection(W, facecolors=np.clip(base[None, :] * lum[:, None], 0, 1), edgecolors="none",
-                          linewidths=0)
-    pc.set_zorder(21)
-    ax.add_collection3d(pc)
+    return W, np.clip(base[None, :] * lum[:, None], 0, 1)
 
 
 def disegna_driver(ax, X, Y, Z, d, numero, cam, stile=None, sezione=None):
@@ -2307,16 +2304,27 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
         nome = {0: "YZ", 1: "ZX", 2: "XY"}[k]
         selezionabili.append((("taglio", k), rettangolo_piano(k, c, dim), "piano", f"Sezione {nome}"))
 
+    reali_tri, reali_col = [], []
     for d in geo["drivers"]:
         corpo = ("driver", d["numero"])
         if corpo in nascosti:
             continue
         if geo.get("stl_reali", {}).get(d["tipo"]) is not None:      # modalità Driver reali
-            disegna_stl_driver(ax, X, Y, Z, d, geo["stl_reali"][d["tipo"]], cam)
+            W, col = disegna_stl_driver(ax, X, Y, Z, d, geo["stl_reali"][d["tipo"]], cam)
+            reali_tri.append(W)
+            reali_col.append(col)
             continue
         contorno = disegna_driver(ax, X, Y, Z, d, d["numero"], cam, evidenziati.get(corpo), sezione)
         if contorno is not None:
             selezionabili.append((corpo, contorno, "piano", f"Driver {d['numero']} ({d['tipo']})"))
+
+    if reali_tri:
+        # tutti i driver reali in UNA collezione: così matplotlib ordina insieme i
+        # loro triangoli per profondità e uno non si disegna sopra l'altro per errore
+        pc = Poly3DCollection(np.concatenate(reali_tri), facecolors=np.concatenate(reali_col),
+                              edgecolors="none", linewidths=0)
+        pc.set_zorder(21)
+        ax.add_collection3d(pc)
 
     if anteprima is not None:                     # piano di sezione tratteggiato
         k, c = anteprima
