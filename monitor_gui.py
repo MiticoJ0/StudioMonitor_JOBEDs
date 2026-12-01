@@ -60,6 +60,7 @@ SFUMATURA_BORDO = ["#120e05", "#3a2e12", "#7d6528", "#c9a54e", "#f3dc8c", "#c9a5
 COLORI_MODI = {"Laterali": "#ff8a65", "Sopra/Sotto": "#64b5f6", "Fronte/Retro": "#81c784"}
 
 FONT_TITOLI = ["Cinzel", "Trajan Pro", "Palatino Linotype", "Book Antiqua", "Georgia", "Cardo", "DejaVu Serif"]
+FONT_TESTO = ["Courier New", "Nimbus Mono PS", "Liberation Mono", "DejaVu Sans Mono"]   # scritte in minuscolo, macchina da scrivere
 FONT_NUMERI = ["Segoe UI", "Bahnschrift", "Fira Sans", "DejaVu Sans"]
 
 matplotlib.rcParams.update({
@@ -2077,7 +2078,9 @@ class App(tk.Tk):
 
         ft = primo_font_disponibile(self, FONT_TITOLI)
         fn = primo_font_disponibile(self, FONT_NUMERI)
-        self.f_etichetta = (ft, 11, "bold")
+        fm = primo_font_disponibile(self, FONT_TESTO)
+        self.f_etichetta = (fm, 11, "bold")
+        self.f_mono_p = (fm, 9, "bold")
         self.f_titolo = (ft, 12, "bold")
         self.f_numero = (fn, 11, "bold")
         self.f_risultato = (fn, 12, "bold")
@@ -2676,13 +2679,13 @@ class App(tk.Tk):
             w.destroy()
         cv = self._variabili_custom(faccia)
         piccolo = self.f_piccolo
-        TitoloCerchi(f, NOMI_FACCE[faccia].upper().replace(" ", "\n", 1), self.f_titolo, 16).grid(
+        TitoloCerchi(f, NOMI_FACCE[faccia].upper().replace(" ", "\n", 1), self.f_titolo, 14).grid(
             row=0, column=0, columnspan=2, sticky="w")
         Spunta(f, "Custom infill", cv["attivo"], self.f_etichetta).grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(6, 4))
 
         def riga(r, testo):
-            tk.Label(f, text=testo, bg=NERO, fg=ORO, font=piccolo).grid(row=r, column=0, sticky="w", pady=2)
+            tk.Label(f, text=testo, bg=NERO, fg=ORO, font=self.f_mono_p).grid(row=r, column=0, sticky="w", pady=2)
             fr = self._frame(f)
             fr.grid(row=r, column=1, sticky="w", padx=(6, 0))
             return fr
@@ -2691,7 +2694,7 @@ class App(tk.Tk):
             c = Campo(fr, cv[k], 3, self.f_numero)
             c.pack(side="left")
             if unita:
-                tk.Label(fr, text=unita, bg=NERO, fg=ORO, font=piccolo).pack(side="left", padx=(3, 0))
+                tk.Label(fr, text=unita, bg=NERO, fg=ORO, font=self.f_mono_p).pack(side="left", padx=(3, 0))
             return c
 
         self._widget_custom = {
@@ -2702,7 +2705,7 @@ class App(tk.Tk):
             "cella": campo(riga(6, "Cella"), "cella", "mm"),
         }
         self._widget_custom["tipo"].pack(side="left")
-        self._nota_custom = tk.Label(f, text="", bg=NERO, fg=ARGENTO_SC, font=piccolo, justify="left",
+        self._nota_custom = tk.Label(f, text="", bg=NERO, fg=ARGENTO_SC, font=self.f_mono_p, justify="left",
                                      wraplength=140)
         self._nota_custom.grid(row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self._faccia_menu = faccia
@@ -2775,7 +2778,7 @@ class App(tk.Tk):
                           ("Vuoto", COLORE_TAGLIO_VUOTO)):
             esa = "#%02x%02x%02x" % tuple(int(255 * x) for x in col)
             tk.Label(legenda, text="■", bg=NERO, fg=esa, font=self.f_numero).pack(side="left")
-            tk.Label(legenda, text=nome, bg=NERO, fg=ORO, font=self.f_piccolo).pack(side="left", padx=(2, 8))
+            tk.Label(legenda, text=nome, bg=NERO, fg=ORO, font=self.f_mono_p).pack(side="left", padx=(2, 8))
         self.info_pannello = tk.Label(legenda, text="", bg=NERO, fg=ARGENTO_SC, font=self.f_piccolo)
         self.info_pannello.pack(side="right")
 
@@ -3226,7 +3229,7 @@ class App(tk.Tk):
         self.bind_all("<Button-4>", rotella, add="+")
         self.bind_all("<Button-5>", rotella, add="+")
         self._vuoto_rinforzi = tk.Label(f, text="Nessun rinforzo:\npremi +", bg=NERO, fg=GRIGIO_DIS,
-                                        font=self.f_piccolo)
+                                        font=self.f_mono_p)
         self._ricostruisci_rinforzi()
 
     def _aggiungi_rinforzo(self):
@@ -3274,13 +3277,13 @@ class App(tk.Tk):
             corpo.pack(fill="x", padx=(12, 0), pady=(4, 0))
 
             def riga(r, etichetta):
-                tk.Label(corpo, text=etichetta, bg=NERO, fg=ORO, font=piccolo).grid(row=r, column=0, sticky="w", pady=2)
+                tk.Label(corpo, text=etichetta, bg=NERO, fg=ORO, font=self.f_mono_p).grid(row=r, column=0, sticky="w", pady=2)
                 fr = self._frame(corpo)
                 fr.grid(row=r, column=1, sticky="w", padx=(6, 0))
                 return fr
 
             def unita(fr, testo):
-                tk.Label(fr, text=testo, bg=NERO, fg=ORO, font=piccolo).pack(side="left", padx=(3, 0))
+                tk.Label(fr, text=testo, bg=NERO, fg=ORO, font=self.f_mono_p).pack(side="left", padx=(3, 0))
 
             fr = riga(0, "Nome")
             nome = Campo(fr, rv["nome"], 10, self.f_numero)
@@ -3298,7 +3301,7 @@ class App(tk.Tk):
             fr = riga(4, "Foro")
             Campo(fr, rv["foro"], 3, self.f_numero).pack(side="left")
             unita(fr, "%")
-            tk.Label(fr, textvariable=rv["_bordo"], bg=NERO, fg=ARGENTO_SC, font=piccolo).pack(side="left", padx=(6, 0))
+            tk.Label(fr, textvariable=rv["_bordo"], bg=NERO, fg=ARGENTO_SC, font=self.f_mono_p).pack(side="left", padx=(6, 0))
             fr = riga(5, "Perim. camera")
             Campo(fr, rv["anello"], 3, self.f_numero).pack(side="left")
             unita(fr, "mm")
@@ -3418,13 +3421,13 @@ class App(tk.Tk):
 
         riga_misura(2, "foro", "Ø foro")
         riga_misura(3, "flangia", "Ø flangia")
-        self._etichetta(f, "Sp. / massa").grid(row=4, column=0, sticky="w", pady=2)
+        self._etichetta(f, "Sp./massa").grid(row=4, column=0, sticky="w", pady=2)
         riga = self._frame(f)
         riga.grid(row=4, column=1, sticky="w")
         Campo(riga, dv["sp"], 3, self.f_numero).pack(side="left")
-        self._etichetta(riga, "mm", font=self.f_piccolo).pack(side="left", padx=(3, 8))
+        self._etichetta(riga, "mm", font=self.f_mono_p).pack(side="left", padx=(3, 8))
         Campo(riga, dv["massa"], 4, self.f_numero).pack(side="left")
-        self._etichetta(riga, "kg", font=self.f_piccolo).pack(side="left", padx=(3, 0))
+        self._etichetta(riga, "kg", font=self.f_mono_p).pack(side="left", padx=(3, 0))
 
         # camera chiusa: cilindro coassiale da parte a parte della cassa
         Spunta(f, "Camera chiusa", dv["camera"], self.f_etichetta).grid(
@@ -3539,7 +3542,7 @@ class App(tk.Tk):
         for r, (k, nome, unita) in enumerate([("E", "E", "GPa"), ("nu", "ν", "–"), ("rho", "ρ", "kg/m³")]):
             self._etichetta(tabella, nome).grid(row=r, column=0, sticky="w", padx=(0, 6))
             self._entry(tabella, k, 4).grid(row=r, column=1, pady=1)
-            self._etichetta(tabella, unita, font=self.f_piccolo).grid(row=r, column=2, sticky="w", padx=(4, 0))
+            self._etichetta(tabella, unita, font=self.f_mono_p).grid(row=r, column=2, sticky="w", padx=(4, 0))
 
         self._etichetta(alto, "Crossover").grid(row=2, column=0, sticky="nw", pady=(20, 0))
         riga_xo = self._frame(alto)                   # crossover e porta/bordi affiancati
@@ -3555,14 +3558,14 @@ class App(tk.Tk):
         cornice = Cornice(riga_xo, raggio=12, margine=4, adatta=True)
         box = cornice.interno
         cornice.pack(side="left", anchor="n", padx=(10, 0))
-        self._etichetta(box, "Porta Ø / L", font=self.f_piccolo).grid(row=0, column=0, sticky="w")
+        self._etichetta(box, "Porta Ø / L", font=self.f_mono_p).grid(row=0, column=0, sticky="w")
         riga = self._frame(box)
         riga.grid(row=0, column=1, sticky="w", padx=(6, 0), pady=3)
         self._entry(riga, "porta_d", 3).pack(side="left")
-        self._etichetta(riga, "/", font=self.f_piccolo).pack(side="left", padx=3)
+        self._etichetta(riga, "/", font=self.f_mono_p).pack(side="left", padx=3)
         self._entry(riga, "porta_l", 3).pack(side="left")
-        self._etichetta(riga, "mm", font=self.f_piccolo).pack(side="left", padx=(4, 0))
-        self._etichetta(box, "Bordi", font=self.f_piccolo).grid(row=1, column=0, sticky="w")
+        self._etichetta(riga, "mm", font=self.f_mono_p).pack(side="left", padx=(4, 0))
+        self._etichetta(box, "Bordi", font=self.f_mono_p).grid(row=1, column=0, sticky="w")
         self._ciclico(box, self.vincolo, VINCOLI).grid(row=1, column=1, sticky="w", padx=(6, 0), pady=3)
 
         cornice = Cornice(f)
@@ -3598,7 +3601,7 @@ class App(tk.Tk):
         self._etichetta(ris, "Volume interno").grid(row=r, column=1, sticky="w", padx=(6, 24), pady=(6, 0))
         self._valore(ris, self.volume).grid(row=r, column=2, sticky="e", pady=(6, 0))
         self._etichetta(ris, "L").grid(row=r, column=3, sticky="w", padx=(6, 0), pady=(6, 0))
-        tk.Label(ris, textvariable=self.avvisi_crossover, bg=NERO, fg=ARGENTO_SC, font=self.f_piccolo,
+        tk.Label(ris, textvariable=self.avvisi_crossover, bg=NERO, fg=ARGENTO_SC, font=self.f_mono_p,
                  justify="left", wraplength=470).grid(row=r + 1, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
     # ---------------------------------------------------------- aggiornamento
