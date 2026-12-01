@@ -89,6 +89,21 @@ TEMI = {
                    SFUMATURA_BORDO=["#fefff0", "#f1e7c4", "#d9be72", "#b8912e", "#8c6a1a",
                                     "#b8912e", "#e4d5a2"],
                    TESTO_SEL="#1c1609"),
+    # scheda ELETTRICA: blu oltremare scuro, stesse scritte chiare e fili d'oro
+    "Oltremare": dict(NERO="#04112b", NERO_CAMPO="#0b1f44", ORO="#e3dfd3", ORO_CHIARO="#ffffff",
+                      ORO_MEDIO="#c2a466", ORO_SCURO="#22406e", ORO_FONDO="#eadfc2",
+                      ARGENTO="#f4f7fa", ARGENTO_SC="#8fa5c4", GRIGIO_DIS="#2f466e",
+                      SFUMATURA_BORDO=["#04112b", "#121a2e", "#3d3524", "#8f7848", "#d9bf80",
+                                       "#8f7848", "#2c271c"],
+                      TESTO_SEL="#15120c"),
+}
+# colori scritti in chiaro nel codice → equivalente sul blu oltremare
+MAPPA_OLTREMARE = {
+    "#1a160b": "#0c1d3c", "#2e2817": "#1a2d50", "#7d6528": "#8a7446", "#2a2210": "#1c3058",
+    "#3a2e12": "#26406a", "#151109": "#0d1f42", "#a8873a": "#b89a5e", "#5e4b1e": "#5b7096",
+    "#1d180c": "#0c1c3c", "#3a3220": "#223658", "#15120b": "#081734", "#14110a": "#081734",
+    "#5c4a1a": "#8a7446", "#2b2418": "#12244a", "#3d2f0c": "#0d1f40", "#2a2418": "#10224a",
+    "#1c1f22": "#0e1a34", "#f4f1e8": "#eaf2ff", "#ffffff": "#eaf2ff",
 }
 # colori scritti in chiaro nel codice → loro equivalente sul fondo avorio
 MAPPA_AVORIO = {
@@ -117,13 +132,15 @@ def T(colore):
         return MAPPA_OLOGRAFICO.get(colore, colore)
     if TEMA == "Avorio":
         return MAPPA_AVORIO.get(colore, colore)
+    if TEMA == "Oltremare":
+        return MAPPA_OLTREMARE.get(colore, colore)
     return colore
 
 
 def holo():
     """Stile olografico (pillole, angoli decorati, arabeschi, titoli a cerchi):
     vale per il tema scuro e per quello avorio della scheda ELETTRICA."""
-    return TEMA in ("Olografico", "Avorio")
+    return TEMA in ("Olografico", "Avorio", "Oltremare")
 
 
 _CHIAVI_TEMA = ("NERO", "NERO_CAMPO", "ORO", "ORO_CHIARO", "ORO_MEDIO", "ORO_SCURO", "ORO_FONDO",
@@ -131,7 +148,7 @@ _CHIAVI_TEMA = ("NERO", "NERO_CAMPO", "ORO", "ORO_CHIARO", "ORO_MEDIO", "ORO_SCU
 
 
 class tema:
-    """with tema("Avorio"): ... → per quel blocco i colori globali sono quelli del
+    """with tema("Oltremare"): ... → per quel blocco i colori globali sono quelli del
     tema indicato, poi tornano quelli di prima."""
 
     def __init__(self, nome):
@@ -174,7 +191,7 @@ def imposta_tema(nome):
     global TEMA
     TEMA = nome if nome in TEMI else "Orokin"
     globals().update(TEMI[TEMA])
-    sans = TEMA in ("Olografico", "Avorio")
+    sans = TEMA in ("Olografico", "Avorio", "Oltremare")
     matplotlib.rcParams.update({
         "font.family": "sans-serif" if sans else "serif",
         "font.serif": FONT_TITOLI,
@@ -3287,6 +3304,58 @@ def diffrazione(f, W_mm, H_mm, u_mm, v_mm, Dd_mm, raggio_mm=0.0, distanza_m=1.0,
     return 1 - 0.5 * P90 * B * somma
 
 
+def leggi_stl(percorso, massimo=200000):
+    """Triangoli (n, 3, 3) di un STL binario o ASCII. Oltre 'massimo' triangoli
+    ne tiene uno ogni k (per l'anteprima basta)."""
+    dati = Path(percorso).read_bytes()
+    n = int.from_bytes(dati[80:84], "little") if len(dati) >= 84 else 0
+    if len(dati) == 84 + 50 * n and n > 0:                 # binario
+        rec = np.frombuffer(dati, dtype=np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")]),
+                            count=n, offset=84)
+        tri = rec["v"].astype(float)
+    else:                                                    # ASCII
+        testo = dati.decode("utf-8", errors="replace")
+        v = re.findall(r"vertex\s+([-+\d.eE]+)\s+([-+\d.eE]+)\s+([-+\d.eE]+)", testo)
+        if len(v) < 3:
+            raise ValueError("nessun triangolo trovato")
+        tri = np.array(v, dtype=float)[: len(v) // 3 * 3].reshape(-1, 3, 3)
+    if len(tri) > massimo:
+        tri = tri[:: int(np.ceil(len(tri) / massimo))]
+    return tri
+
+
+def immagine_stl(tri, w, h, sfondo, colore, elev=22, azim=-55, ss=2):
+    """Anteprima ombreggiata di un STL (vista assonometrica, algoritmo del pittore)."""
+    W, H = max(w, 2) * ss, max(h, 2) * ss
+    img = Image.new("RGB", (W, H), sfondo)
+    if tri is None or len(tri) == 0:
+        return img.resize((max(w, 2), max(h, 2)))
+    e, a = np.radians(elev), np.radians(azim)
+    # base della vista: x a destra, y in alto, z verso chi guarda
+    vz = np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
+    vx = np.array([-np.sin(a), np.cos(a), 0.0])
+    vy = np.cross(vz, vx)
+    P = tri - tri.reshape(-1, 3).mean(axis=0)
+    X, Y, Z = P @ vx, P @ vy, P @ vz
+    span = max(np.ptp(X), np.ptp(Y), 1e-9)
+    scala = 0.86 * min(W, H) / span
+    cx, cy = (X.max() + X.min()) / 2, (Y.max() + Y.min()) / 2
+    sx = W / 2 + (X - cx) * scala
+    sy = H / 2 - (Y - cy) * scala
+    nrm = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+    nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-12)
+    luce = 0.55 * vz + 0.6 * vy + 0.35 * vx
+    luce /= np.linalg.norm(luce)
+    lum = 0.25 + 0.75 * np.abs(nrm @ luce)
+    ordine = np.argsort(Z.mean(axis=1))                     # dal più lontano al più vicino
+    base = np.array(matplotlib.colors.to_rgb(colore)) * 255
+    d = ImageDraw.Draw(img)
+    for i in ordine:
+        c = tuple(int(x) for x in np.clip(base * lum[i], 0, 255))
+        d.polygon([(sx[i, 0], sy[i, 0]), (sx[i, 1], sy[i, 1]), (sx[i, 2], sy[i, 2])], fill=c)
+    return img.resize((max(w, 2), max(h, 2)), Image.LANCZOS)
+
+
 def unisci(H_enc, H_frd, f, fm):
     """Merger: sotto fm la curva T/S (portata al livello dell'FRD in fm), sopra
     l'FRD, con una dissolvenza di mezza ottava."""
@@ -3511,7 +3580,7 @@ class App(tk.Tk):
         principale.pack(fill="both", expand=True, padx=14, pady=(10, 14))
         self._pagina_meccanica = principale
         # scheda ELETTRICA: fondo avorio, stesso stile; per ora solo l'interfaccia
-        with tema("Avorio"):
+        with tema("Oltremare"):
             self._pagina_elettrica = self._frame(self)
             self._costruisci_elettrica(self._pagina_elettrica)
         principale.columnconfigure(0, weight=2, uniform="col")
@@ -3592,20 +3661,25 @@ class App(tk.Tk):
         c.grid(row=2, column=0, sticky="nsew", padx=(0, 8))
         f = c.interno
         TitoloCerchi(f, "CASSA", self.f_titolo, 15).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
-        for r, (nome, unita) in enumerate([("Qtc", ""), ("Volume", "L"), ("Qa", ""), ("Ql", ""),
-                                           ("Fb", "Hz")], start=1):
-            self._etichetta(f, nome, font=self.f_mono_p).grid(row=r, column=0, sticky="w", pady=2)
-            if nome in ("Qa", "Ql"):             # perdite della cassa: si scelgono
-                self.ve["cassa_" + nome] = tk.StringVar(value="100" if nome == "Qa" else "7")
-                self.ve["cassa_" + nome].trace_add("write", lambda *_: self._programma_elettrica())
-                Campo(f, self.ve["cassa_" + nome], 6, self.f_numero).grid(row=r, column=1, padx=(8, 4), pady=2)
-            else:                                # risultati
-                self.ve["cassa_" + nome] = tk.StringVar(value="—")
-                CellaValore(f, self.ve["cassa_" + nome], self.f_numero, 70).grid(row=r, column=1, padx=(8, 4),
-                                                                                  pady=2)
-            self._etichetta(f, unita, font=self.f_mono_p).grid(row=r, column=2, sticky="w")
-        self._etichetta(f, "Qtc/Fb del woofer · Qa assorbimento, Ql perdite", font=self.f_mono_p,
-                        fg=ARGENTO_SC).grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        # due colonne: risultati del woofer a sinistra, scelte a destra
+        voci = [(1, 0, "Qtc", "", "cella"), (2, 0, "fc", "Hz", "cella"), (3, 0, "Volume", "L", "cella"),
+                (4, 0, "Fb", "Hz", "cella"),
+                (1, 3, "Qa", "", "100"), (2, 3, "Ql", "", "7"), (3, 3, "Qtc ob.", "", "0.707"),
+                (4, 3, "Vb ob.", "L", "cella")]
+        for r, c0, nome, unita, tipo in voci:
+            chiave = "cassa_" + nome
+            self._etichetta(f, nome, font=self.f_mono_p).grid(row=r, column=c0, sticky="w", pady=2,
+                                                             padx=(14 if c0 else 0, 0))
+            if tipo == "cella":
+                self.ve[chiave] = tk.StringVar(value="—")
+                CellaValore(f, self.ve[chiave], self.f_numero, 64).grid(row=r, column=c0 + 1, padx=(6, 3), pady=2)
+            else:                                 # perdite e Qtc obiettivo: si scelgono
+                self.ve[chiave] = tk.StringVar(value=tipo)
+                self.ve[chiave].trace_add("write", lambda *_: self._programma_elettrica())
+                Campo(f, self.ve[chiave], 5, self.f_numero).grid(row=r, column=c0 + 1, padx=(6, 3), pady=2)
+            self._etichetta(f, unita, font=self.f_mono_p).grid(row=r, column=c0 + 2, sticky="w")
+        self._etichetta(f, "woofer · Vb ob. = volume per il Qtc obiettivo", font=self.f_mono_p,
+                        fg=ARGENTO_SC).grid(row=5, column=0, columnspan=6, sticky="w", pady=(4, 0))
 
         c = Cornice(corpo, raggio=12, margine=3)
         c.grid(row=2, column=1, sticky="nsew", padx=(0, 8))
@@ -3635,13 +3709,13 @@ class App(tk.Tk):
             tela = tk.Canvas(riq.interno, bg=NERO, highlightthickness=0, bd=0, width=px(130), height=px(100))
             tela.pack(fill="both", expand=True)
             tema_t = TEMA
-            tela.bind("<Configure>", lambda e, t=tipo, tt=tema_t: self._icona_driver(e.widget, t, tt))
+            tela.bind("<Configure>", lambda e, n=nome, t=tipo, tt=tema_t: self._anteprima_stl(n, t, tt))
             self.anteprime_stl[nome] = tela
 
     def _stile_grafico_el(self, ax):
         """Grafico della risposta: assi su fondo avorio, griglia dorata leggera."""
         ax.clear()
-        ax.set_facecolor(T("#f4f1e8") if False else "#fbf9ea")
+        ax.set_facecolor(NERO_CAMPO)
         for lato in ax.spines.values():
             lato.set_color(ORO_MEDIO)
         ax.set_xscale("log")
@@ -3666,7 +3740,7 @@ class App(tk.Tk):
         testa = self._frame(sez)
         testa.grid(row=0, column=0, sticky="w")
         # triangolino nero: apre/chiude la tendina con le tre curve del driver
-        freccia = tk.Label(testa, text="▼", bg=NERO, fg="#14100a", font=(self.f_etichetta[0], 12),
+        freccia = tk.Label(testa, text="▼", bg=NERO, fg=ORO_CHIARO, font=(self.f_etichetta[0], 12),
                            cursor="hand2")
         freccia.pack(side="left", padx=(0, 6))
         tk.Label(testa, text=f"DRIVER {n} · {nome.upper()}", bg=NERO, fg=ORO_CHIARO,
@@ -3677,6 +3751,7 @@ class App(tk.Tk):
         freccia.bind("<Button-1>", lambda _e: self._apri_tendina(nome))
         griglia = self._frame(sez)
         griglia.grid(row=1, column=0, sticky="w", pady=(4, 0))
+        self._tendine[nome]["griglia"] = griglia
         for k, (par, unita) in enumerate(CAMPI_TS):
             r, cc = divmod(k, 4)
             chiave = f"{nome}_{par}"
@@ -3729,13 +3804,13 @@ class App(tk.Tk):
             for altro, t2 in self._tendine.items():
                 if altro != nome and t2["aperta"]:
                     self._apri_tendina(altro)
-        with tema("Avorio"):
+        with tema("Oltremare"):
             if td["aperta"]:
                 td["freccia"].configure(text="▲")
                 if td["fig"] is None:
                     riq = Cornice(td["frame"], raggio=10, margine=2)
                     riq.pack(fill="both", expand=True)
-                    td["fig"] = Figure(figsize=(5.2, 1.3), dpi=100, facecolor=NERO)
+                    td["fig"] = Figure(figsize=(5.2, 1.8), dpi=100, facecolor=NERO)
                     td["ax"] = td["fig"].add_subplot(111)
                     td["canvas"] = FigureCanvasTkAgg(td["fig"], master=riq.interno)
                     td["canvas"].get_tk_widget().configure(bg=NERO, highlightthickness=0)
@@ -3745,6 +3820,13 @@ class App(tk.Tk):
             else:
                 td["freccia"].configure(text="▼")
                 td["frame"].grid_remove()
+        # con una tendina aperta gli altri driver mostrano solo il titolo (tutto entra nel riquadro)
+        aperta = any(t2["aperta"] for t2 in self._tendine.values())
+        for altro, t2 in self._tendine.items():
+            if aperta and not t2["aperta"]:
+                t2["griglia"].grid_remove()
+            else:
+                t2["griglia"].grid()
 
     def _programma_elettrica(self):
         if getattr(self, "_attesa_el", None):
@@ -3834,6 +3916,15 @@ class App(tk.Tk):
         # riquadro CASSA: woofer
         info = self._curve_el["Woofer"].get("_info", {})
         self.ve["cassa_Qtc"].set(f"{info['Qtc']:.2f}" if "Qtc" in info else "—")
+        self.ve["cassa_fc"].set(f"{info['fc']:.0f}" if "fc" in info and "fb" not in info else "—")
+        # volume per il Qtc obiettivo: Vb = Vas / ((Qtc/Qts)² − 1)
+        try:
+            qob = float(self.ve["cassa_Qtc ob."].get().replace(",", "."))
+            tw = ts_completi(self._ts_driver("Woofer"))
+            rap = (qob / tw["Qts"]) ** 2 - 1
+            self.ve["cassa_Vb ob."].set(f"{tw['Vas'] / rap:.1f}" if rap > 0 else "—")
+        except (ValueError, KeyError, ZeroDivisionError):
+            self.ve["cassa_Vb ob."].set("—")
         self.ve["cassa_Volume"].set(f"{vol:.2f}" if vol else "—")
         # Fb esiste solo con la porta reflex (Ø porta > 0 nella scheda Meccanica)
         self.ve["cassa_Fb"].set(f"{info['fb']:.1f}" if "fb" in info else ("chiusa" if info else "—"))
@@ -3842,7 +3933,7 @@ class App(tk.Tk):
             if td["aperta"]:
                 self._disegna_tendina(nome)
 
-    COLORI_EL = {"Woofer": "#b8572e", "Midwoofer": "#2e6fa8", "Tweeter": "#3f8a3a"}
+    COLORI_EL = {"Woofer": "#ff8a65", "Midwoofer": "#64b5f6", "Tweeter": "#81c784"}
 
     def _limiti_db(self, curve):
         livelli = [20 * np.log10(np.maximum(np.abs(c), 1e-9)) for c in curve]
@@ -3854,7 +3945,7 @@ class App(tk.Tk):
 
     def _disegna_risposta_el(self):
         """Grafico grande: la curva finale di ogni driver."""
-        with tema("Avorio"):
+        with tema("Oltremare"):
             ax = self.ax_el
             self._stile_grafico_el(ax)
             for t in list(ax.texts):
@@ -3880,10 +3971,10 @@ class App(tk.Tk):
         if td["fig"] is None:
             return
         curve = getattr(self, "_curve_el", {}).get(nome, {})
-        with tema("Avorio"):
+        with tema("Oltremare"):
             ax = td["ax"]
             ax.clear()
-            ax.set_facecolor("#fbf9ea")
+            ax.set_facecolor(NERO_CAMPO)
             for lato in ax.spines.values():
                 lato.set_color(ORO_MEDIO)
             ax.set_xscale("log")
@@ -3892,9 +3983,9 @@ class App(tk.Tk):
             ax.set_xticklabels(["20", "50", "100", "200", "500", "1k", "2k", "5k", "10k", "20k"])
             ax.tick_params(colors=ARGENTO_SC, labelsize=7)
             ax.grid(True, which="major", color=ORO_SCURO, lw=0.5)
-            stili = [("datasheet", "Datasheet", "#7a6a48", "-", 1.2),
-                     ("enclosure", "Enclosure (T/S)", "#b8572e", "--", 1.4),
-                     ("diffraction", "Diffraction", "#2e6fa8", "-", 1.6)]
+            stili = [("datasheet", "Datasheet", "#c9c2ae", "-", 1.2),
+                     ("enclosure", "Enclosure (T/S)", "#ff8a65", "--", 1.4),
+                     ("diffraction", "Diffraction", "#64b5f6", "-", 1.6)]
             presenti = []
             for chiave, etich, col, ls, lw in stili:
                 if chiave in curve:
@@ -3926,12 +4017,34 @@ class App(tk.Tk):
         """Sceglie il modello STL di un driver (anteprima in arrivo)."""
         percorso = filedialog.askopenfilename(title=f"STL – {nome}",
                                               filetypes=[("Modelli STL", "*.stl"), ("Tutti i file", "*.*")])
-        if percorso:
-            self.ve[f"stl_{nome}"] = percorso
-            tela = self.anteprime_stl[nome]
-            tela.delete("nome")
-            tela.create_text(tela.winfo_width() / 2, tela.winfo_height() - px(8), text=Path(percorso).name,
-                             fill=ARGENTO_SC, font=self.f_mono_p, tags="nome")
+        if not percorso:
+            return
+        try:
+            tri = leggi_stl(percorso)
+        except (OSError, ValueError) as ex:
+            Dialogo(self, "STL non letto", f"{Path(percorso).name}: {ex}", [("OK", None)])
+            return
+        self.ve[f"stl_{nome}"] = percorso
+        self.ve[f"stl_tri_{nome}"] = tri
+        self._anteprima_stl(nome, None, "Oltremare")
+
+    def _anteprima_stl(self, nome, tipo, nome_tema):
+        """Riquadro del driver: anteprima dell'STL caricato, altrimenti l'icona."""
+        tela = self.anteprime_stl[nome]
+        tri = self.ve.get(f"stl_tri_{nome}")
+        if tri is None:
+            self._icona_driver(tela, tipo or {"WOOFER": "woofer", "MID": "medio"}.get(nome, "tweeter"), nome_tema)
+            return
+        with tema(nome_tema):
+            w, h = tela.winfo_width(), tela.winfo_height()
+            if w < 10 or h < 10:
+                return
+            img = immagine_stl(tri, w, h - px(16), NERO, "#c9a86a")
+            tela.delete("all")
+            tela._img = ImageTk.PhotoImage(img)
+            tela.create_image(0, 0, image=tela._img, anchor="nw")
+            tela.create_text(w / 2, h - px(8), text=Path(self.ve[f"stl_{nome}"]).name, fill=ARGENTO_SC,
+                             font=self.f_mono_p)
 
     def _icona_driver(self, tela, tipo, nome_tema):
         """Disegno segnaposto del driver nel riquadro STL (cerchi concentrici)."""
