@@ -2062,6 +2062,36 @@ def faccia_di_taglio(geo, piano, altri_piani):
     return rettangoli, colori
 
 
+def disegna_stl_driver(ax, X, Y, Z, d, tri, cam, massimo=7000):
+    """'Driver reali': il modello STL del driver al suo posto sulla cassa, con
+    l'asse sulla normale della faccia, il cono verso l'esterno e la flangia
+    appoggiata sul pannello (come il disco della flangia nella vista normale)."""
+    f, u, v, _U, _V, _dist = faccia_driver(X, Y, Z, d["x"], d["y"], d["z"])
+    P = orienta_driver(tri - tri.reshape(-1, 3).mean(axis=0))
+    if len(P) > massimo:
+        P = P[:: int(np.ceil(len(P) / massimo))]
+    zmax = P[..., 2].max()
+    cx = (P[..., 0].max() + P[..., 0].min()) / 2
+    cy = (P[..., 1].max() + P[..., 1].min()) / 2
+    a_n, iu, iv = ASSI_FACCIA[f]
+    n = NORMALI[f][a_n]
+    piano = 0.0 if n < 0 else (X, Y, Z)[a_n]
+    W = np.empty_like(P)
+    W[..., iu] = u + (P[..., 0] - cx)
+    W[..., iv] = v + (P[..., 1] - cy)
+    W[..., a_n] = piano + n * (P[..., 2] - zmax + d["sp"])      # fronte della flangia a +sp dal pannello
+    nrm = np.cross(W[:, 1] - W[:, 0], W[:, 2] - W[:, 0])
+    nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-12)
+    luce = cam + np.array([0.2, -0.3, 0.6])
+    luce /= np.linalg.norm(luce)
+    lum = 0.3 + 0.7 * np.abs(nrm @ luce)
+    base = np.array(matplotlib.colors.to_rgb("#b9a37a"))
+    pc = Poly3DCollection(W, facecolors=np.clip(base[None, :] * lum[:, None], 0, 1), edgecolors="none",
+                          linewidths=0)
+    pc.set_zorder(21)
+    ax.add_collection3d(pc)
+
+
 def disegna_driver(ax, X, Y, Z, d, numero, cam, stile=None, sezione=None):
     """Flangia, foro/cono e parapolvere (o cupola) di un driver sulla sua faccia.
     stile: None, "hover" o "sel". 'sezione' (asse, c, verso) taglia il driver.
@@ -2244,6 +2274,9 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
     for d in geo["drivers"]:
         corpo = ("driver", d["numero"])
         if corpo in nascosti:
+            continue
+        if geo.get("stl_reali", {}).get(d["tipo"]) is not None:      # modalità Driver reali
+            disegna_stl_driver(ax, X, Y, Z, d, geo["stl_reali"][d["tipo"]], cam)
             continue
         contorno = disegna_driver(ax, X, Y, Z, d, d["numero"], cam, evidenziati.get(corpo), sezione)
         if contorno is not None:
@@ -3465,6 +3498,8 @@ class App(tk.Tk):
         self.colore = tk.StringVar(value="Olografico")      # stile unico dell'app
         self.vista_cassa = tk.StringVar(value="Trasparente")  # "Trasparente" | "Pieno"
         self.export_stl = tk.StringVar(value="Pannelli")      # "Solido unico" | "Pannelli"
+        self.driver_reali = tk.BooleanVar(value=False)       # vista con gli STL veri dei driver
+        self.driver_reali_txt = tk.StringVar(value="")       # "si" = pulsante acceso
         self.modo_stampa = tk.StringVar(value="")             # "attivo" in modalità STAMPA 3D
         self.pannello_stampa = None
         self.ax_stampa = None
@@ -4054,6 +4089,8 @@ class App(tk.Tk):
         self.ve[f"stl_tri_{nome}"] = tri
         if f"stl_nome_{nome}" in self.ve:
             self.ve[f"stl_nome_{nome}"].set(Path(percorso).name)
+        if self.driver_reali.get():
+            self._ridisegna_3d()
         self._anteprima_stl(nome, None, "Oltremare")
 
     def _anteprima_stl(self, nome, tipo, nome_tema):
@@ -4585,6 +4622,60 @@ class App(tk.Tk):
         self._anteprima = None
         self._suggerimento_sezione()
         self._ridisegna_3d()
+
+    # ------------------------------------------------------------ driver reali
+    def _attiva_driver_reali(self):
+        """Accende/spegne la vista con gli STL dei driver. Accesa, la scheda
+        Meccanica diventa di sola visione: niente modifiche ai parametri."""
+        acceso = not self.driver_reali.get()
+        ve = getattr(self, "ve", {})
+        if acceso and not any(ve.get(f"stl_tri_{k}") is not None for k in ("WOOFER", "MID", "TWEETER")):
+            Dialogo(self, "Driver reali", "Carica prima gli STL dei driver nella scheda ELETTRICA\n"
+                    "(clic sull'icona di ogni driver).", [("OK", None)])
+            self.driver_reali_txt.set("")
+            return
+        if acceso and self.modo_seleziona.get():
+            self._esci_seleziona()
+        self.driver_reali.set(acceso)
+        self.driver_reali_txt.set("si" if acceso else "")
+        self._blocca_meccanica(acceso)
+        self._ridisegna_3d()
+
+    def _blocca_meccanica(self, blocca):
+        """Sola visione: un bindtag davanti a ogni widget della scheda Meccanica
+        ferma clic, tastiera e rotella. Restano liberi la vista 3D, i suoi
+        pulsanti di visione e il pulsante Driver reali."""
+        liberi = {str(self.canvas3d.get_tk_widget()), str(self.p_reali), str(self.scritta_colore),
+                  str(self.cubo), str(self.sfera), str(self.riquadro_stampa), str(self.testo_stampa)}
+        if not getattr(self, "_blocco_definito", False):
+            for ev in ("<Button>", "<ButtonRelease>", "<B1-Motion>", "<Key>", "<MouseWheel>",
+                       "<Double-Button-1>", "<Enter>"):
+                self.bind_class("SolaVisione", ev, lambda e: "break")
+            self._blocco_definito = True
+
+        def giro(w):
+            for c in w.winfo_children():
+                if str(c) in liberi:
+                    continue
+                tags = list(c.bindtags())
+                if blocca and "SolaVisione" not in tags:
+                    c.bindtags(("SolaVisione",) + tuple(tags))
+                elif not blocca and "SolaVisione" in tags:
+                    tags.remove("SolaVisione")
+                    c.bindtags(tuple(tags))
+                giro(c)
+        giro(self._pagina_meccanica)
+        # i pulsanti di sola vista sopra la 3D restano usabili (MOSTRA, NASCONDI, SEZIONE)
+        for c in self.canvas3d.get_tk_widget().master.winfo_children():
+            if isinstance(c, Pulsante) and c.testo in ("MOSTRA", "NASCONDI", "SEZIONE", "STAMPA 3D"):
+                tags = list(c.bindtags())
+                if "SolaVisione" in tags:
+                    tags.remove("SolaVisione")
+                    c.bindtags(tuple(tags))
+        if blocca:
+            self.stato.set("Driver reali: scheda Meccanica in sola visione (premi di nuovo per modificare)")
+        else:
+            self.stato.set("")
 
     # ------------------------------------------------------------ stampa 3D
     def _attiva_stampa(self):
@@ -5149,7 +5240,12 @@ class App(tk.Tk):
             evidenziati[self._sotto_cursore[0]] = "hover"
         if self.modo_stampa.get() and self.pannello_stampa:
             evidenziati[("pannello", self.pannello_stampa)] = "sel"
-        self._selezionabili = disegna_cassa(self.ax3d, self._ultimo_disegno, frozenset(self.nascosti),
+        geo = self._ultimo_disegno
+        if self.driver_reali.get():
+            ve = getattr(self, "ve", {})
+            geo = dict(geo, stl_reali={"Woofer": ve.get("stl_tri_WOOFER"), "Mid": ve.get("stl_tri_MID"),
+                                       "Tweeter": ve.get("stl_tri_TWEETER")})
+        self._selezionabili = disegna_cassa(self.ax3d, geo, frozenset(self.nascosti),
                                             evidenziati, self.sezione, self._anteprima, self._limiti)
         if self.modo_stampa.get() and self.ax_stampa is not None:
             self._disegna_stampa()
@@ -5212,6 +5308,10 @@ class App(tk.Tk):
                                            "Pieno" if self.vista_cassa.get() == "Trasparente" else "Trasparente"))
         self.scritta_colore.place(x=px(10), rely=1.0, y=px(-10), anchor="sw")
         self.vista_cassa.trace_add("write", lambda *_: self.scritta_colore.imposta_testo(self.vista_cassa.get()))
+        # DRIVER REALI: gli STL caricati nella scheda Elettrica al posto dei dischi; solo visione
+        self.p_reali = Pulsante(interno, "Driver reali", self.f_pulsante, 112, variabile=self.driver_reali_txt,
+                                valore="si", comando=self._attiva_driver_reali)
+        self.p_reali.place(x=px(130), rely=1.0, y=px(-10), anchor="sw")
         # STAMPA 3D: riquadro dorato in basso a destra; a sinistra la cassa piccola,
         # a destra il pannello scelto con SELEZIONA, con le guide d'incollaggio
         self.riquadro_stampa = Cornice(interno, raggio=10, margine=4, adatta=True)
@@ -5925,10 +6025,14 @@ class App(tk.Tk):
         self._indice = len(self._storia) - 1
 
     def _annulla(self, _e=None):
+        if self.driver_reali.get():
+            return "break"
         self._vai_alla_storia(-1)
         return "break"
 
     def _ripeti(self, _e=None):
+        if self.driver_reali.get():
+            return "break"
         self._vai_alla_storia(+1)
         return "break"
 
