@@ -2067,6 +2067,20 @@ def disegna_bagliore(ax, dim, colore, cam, solo_davanti=False):
                     solid_capstyle="round")
 
 
+def problemi_guide(p):
+    """Le guide servono solo per la stampa: se non stanno nel muro lo si dice
+    nell'anteprima STAMPA 3D, senza bloccare il resto dell'app."""
+    t = p["spessore"]
+    if p["guida_h"] <= 0 or p["guida_w"] <= 0 or p["guida_d"] < 0:
+        return "altezza e larghezza > 0, distanza dal bordo ≥ 0"
+    if p["guida_d"] - p["gioco"] < 0.5 or p["guida_d"] + p["guida_w"] + p["gioco"] > t - 0.5:
+        return (f"la scanalatura ({p['guida_d'] - p['gioco']:g} … {p['guida_d'] + p['guida_w'] + p['gioco']:g} mm "
+                f"dal bordo) non sta nel muro da {t:g} mm")
+    if p["guida_h"] + p["gioco"] >= t:
+        return "altezza + gioco deve essere minore dello spessore del muro"
+    return None
+
+
 def pezzi_stampa(dim, t, gd, gw, gh, gioco):
     """Cassa divisa in pannelli da stampare, come parallelepipedi (x0,x1,y0,y1,z0,z1)
     con un tipo: "corpo", "maschio" (guida in rilievo) o "femmina" (fondo della
@@ -3545,16 +3559,26 @@ class App(tk.Tk):
         if self.export_stl.get() == "Solido unico":
             ax.clear()
             ax.set_axis_off()
+            ax.set_facecolor(NERO)
             ax.text2D(0.5, 0.5, "Solido unico: la cassa si esporta intera,\nsenza guide",
                       transform=ax.transAxes, ha="center", va="center", color=ORO, fontsize=11)
             return
         if not self.pannello_stampa:
             ax.clear()
             ax.set_axis_off()
+            ax.set_facecolor(NERO)
             ax.text2D(0.5, 0.5, "Premi SELEZIONA e clicca un pannello\nper vederlo con le sue guide",
                       transform=ax.transAxes, ha="center", va="center", color=ORO, fontsize=11)
             return
         p, _err = self.leggi_parametri()
+        problema = problemi_guide(p) if "guida_h" in p else "parametri delle guide non validi"
+        if problema:
+            ax.clear()
+            ax.set_axis_off()
+            ax.set_facecolor(NERO)
+            ax.text2D(0.5, 0.5, "Guide: " + problema + "\ncorreggi il box GUIDE",
+                      transform=ax.transAxes, ha="center", va="center", color="#e8803a", fontsize=11)
+            return
         pezzi = pezzi_stampa(geo["dim"], geo["t"], p.get("guida_d", 6), p.get("guida_w", 5),
                              p.get("guida_h", 2), p.get("gioco", 0.2))
         tinte = PALETTE.get(geo.get("colore", "Olografico"), PALETTE["Olografico"])
@@ -4721,14 +4745,6 @@ class App(tk.Tk):
             err.append("cella: almeno 2 mm e più grande della linea infill")
         if not 0 <= p["infill"] <= 100:
             err.append("% infill tra 0 e 100")
-        if p["guida_h"] <= 0 or p["guida_w"] <= 0 or p["guida_d"] < 0:
-            err.append("guide: altezza e larghezza > 0, distanza dal bordo ≥ 0")
-        elif p["guida_d"] - p["gioco"] < 0.5 or p["guida_d"] + p["guida_w"] + p["gioco"] > p["spessore"] - 0.5:
-            err.append("guide: la scanalatura (distanza ± gioco, larghezza + gioco) deve stare dentro lo spessore del muro")
-        if p["guida_h"] + p["gioco"] >= p["spessore"]:
-            err.append("guide: altezza + gioco minore dello spessore del muro")
-        if not 0.05 <= p["gioco"] <= 1.0:
-            err.append("guide: gioco tra 0,1 e 1 mm")
         if p["triangoli"] < 0 or p["triangoli"] >= (min(p["X"], p["Y"], p["Z"]) - 2 * p["spessore"]) / 2:
             err.append("rinforzi angoli: lato tra 0 e metà della dimensione interna più piccola")
         if p["bracci"] < 0:
