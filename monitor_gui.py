@@ -3789,7 +3789,8 @@ class App(tk.Tk):
 
     # ------------------------------------------------ pannelli di rinforzo
     CAMPI_RINFORZO = {"nome": "", "piano": "XY", "pos": "100", "sp": "6", "guscio": "1.2",
-                      "tipo": "Grid", "infill": "20", "linea": "0.45", "cella": "30", "foro": "60", "anello": "3"}
+                      "tipo": "Grid", "infill": "20", "linea": "0.45", "cella": "30", "foro": "60", "anello": "3",
+                      "soppresso": "0"}
 
     def _nuove_variabili_rinforzo(self, dati):
         rv = {k: tk.StringVar(value=str(dati.get(k, v))) for k, v in self.CAMPI_RINFORZO.items()}
@@ -3799,6 +3800,7 @@ class App(tk.Tk):
             if not k.startswith("_"):
                 var.trace_add("write", lambda *_: self._programma_aggiornamento())
         rv["tipo"].trace_add("write", lambda *_: self.after_idle(self._aggiorna_campi_rinforzi))
+        rv["soppresso"].trace_add("write", lambda *_: self.after_idle(self._ricostruisci_rinforzi))
         return rv
 
     def _pannello_rinforzi(self, genitore):
@@ -3808,7 +3810,7 @@ class App(tk.Tk):
         f = cornice.interno
         testa = self._frame(f)
         testa.pack(fill="x")
-        TitoloCerchi(testa, "RINFORZI", self.f_titolo, 15 if TEMA == "Olografico" else 21).pack(side="left", pady=(2, 0))
+        TitoloCerchi(testa, "RINFORZI", self.f_titolo, 19 if TEMA == "Olografico" else 25).pack(side="left", pady=(2, 0))
         Pulsante(testa, "+", self.f_pulsante, 30, comando=self._aggiungi_rinforzo).pack(side="right")
 
         # area scorrevole con la rotella
@@ -3864,22 +3866,37 @@ class App(tk.Tk):
     def _ricostruisci_rinforzi(self):
         for w in self.lista_rinforzi.winfo_children():
             w.destroy()
+        self.after_idle(lambda: self._tela_rinforzi.yview_moveto(0))     # intestazione sempre in vista
         self._campi_rinforzi = []
         if not self.rinforzi:
             self._vuoto_rinforzi.place(relx=0.5, rely=0.5, anchor="center")
         else:
             self._vuoto_rinforzi.place_forget()
         piccolo = self.f_piccolo
+        # colonna "sopprimere": il rinforzo resta nell'elenco ma non entra nel
+        # calcolo, nel volume e nel disegno (come sopprimere una feature nel CAD)
+        larg_col = tkfont.Font(root=self, font=self.f_mono_p).measure("sopprimere") + 4
+        larg_x = tkfont.Font(root=self, font=piccolo).measure("✕") + 30 + 6
+        if self.rinforzi:
+            intestazione = self._frame(self.lista_rinforzi)
+            intestazione.pack(fill="x")
+            tk.Label(intestazione, text="sopprimere", bg=NERO, fg=ARGENTO_SC, font=self.f_mono_p,
+                     width=0).pack(side="right", padx=(0, larg_x))
         for rv in self.rinforzi:
+            soppresso = rv["soppresso"].get() == "1"
             blocco = self._frame(self.lista_rinforzi)
             blocco.pack(fill="x", pady=(0, 6))
             testa = self._frame(blocco)
             testa.pack(fill="x")
             Pulsante(testa, "−" if rv["_aperto"] else "+", piccolo, 24,
                      comando=lambda rv=rv: self._apri_chiudi_rinforzo(rv)).pack(side="left")
-            tk.Label(testa, textvariable=rv["nome"], bg=NERO, fg=ORO, font=self.f_etichetta,
-                     anchor="w").pack(side="left", padx=(6, 0))
+            tk.Label(testa, textvariable=rv["nome"], bg=NERO, fg=GRIGIO_DIS if soppresso else ORO,
+                     font=self.f_etichetta, anchor="w").pack(side="left", padx=(6, 0))
             Pulsante(testa, "✕", piccolo, 24, comando=lambda rv=rv: self._togli_rinforzo(rv)).pack(side="right")
+            colonna = self._frame(testa, width=larg_col, height=22)
+            colonna.pack(side="right", padx=(0, 6))
+            colonna.pack_propagate(False)
+            Spunta(colonna, "", rv["soppresso"], self.f_mono_p).place(relx=0.5, rely=0.5, anchor="center")
             if not rv["_aperto"]:
                 continue
             corpo = self._frame(blocco)
@@ -3956,6 +3973,8 @@ class App(tk.Tk):
         t = p["spessore"]
         lista, err = [], []
         for i, rv in enumerate(self.rinforzi, start=1):
+            if rv["soppresso"].get() == "1":            # soppresso: come se non ci fosse
+                continue
             nome = rv["nome"].get().strip() or f"Rinforzo {i}"
             try:
                 rf = {k: leggi_numero(rv[k].get()) for k in ("pos", "sp", "guscio", "infill", "linea", "cella", "foro", "anello")}
