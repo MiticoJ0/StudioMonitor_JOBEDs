@@ -221,16 +221,19 @@ def cartella_configurazioni():
 
 
 def attiva_dpi_per_monitor():
-    """Windows: il programma disegna da sé alla risoluzione vera di ogni monitor
-    (niente immagini stirate e sfocate). Va chiamata prima di creare la finestra."""
+    """Windows: imposta come l'app gestisce la scala dello schermo. Va chiamata
+    prima di creare la finestra."""
     if sys.platform != "win32":
         return
     import ctypes
+    # "system aware": l'app disegna nitida alla scala del monitor principale e,
+    # se la sposti su un monitor con un'altra scala, Windows la ingrandisce o
+    # rimpicciolisce da solo (senza riavvii; al massimo un filo meno nitida).
     try:
-        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))   # per monitor v2
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-2))
     except (AttributeError, OSError):
         try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except (AttributeError, OSError):
             pass
 
@@ -2613,9 +2616,7 @@ class App(tk.Tk):
         if ripristino and ripristino.get("pos"):     # riapre sullo stesso monitor di prima
             self.geometry("+%d+%d" % tuple(ripristino["pos"]))
         # scala giusta per il monitor su cui si apre (laptop 150 %, fisso 100 %, ...)
-        self._dpi = dpi_finestra(self)
-        if self._dpi:
-            self.tk.call("tk", "scaling", self._dpi / 72.0)
+        self._dpi = None          # la scala la gestisce Windows (vedi attiva_dpi_per_monitor)
         self.minsize(1100, 700)
         if sys.platform == "win32":
             self.after(0, lambda: self.state("zoomed"))   # parte a schermo intero (massimizzata)
@@ -2658,7 +2659,7 @@ class App(tk.Tk):
             self.driver_vars.append(dv)
         self.driver_corrente = 0
 
-        self.colore = tk.StringVar(value="Bianco")
+        self.colore = tk.StringVar(value="Nero")
         self.colore_cassa = tk.StringVar(value="")     # "" = colore del tema, altrimenti "#rrggbb"
         self.rinforzi = []                  # lista di dizionari di StringVar
         self.custom = {}                    # faccia -> variabili dell'infill custom del pannello
@@ -2706,7 +2707,8 @@ class App(tk.Tk):
         for var in variabili:
             var.trace_add("write", lambda *_: self._programma_aggiornamento())
         if ripristino is None:
-            self.colore.set(leggi_impostazioni().get("colore", "Bianco"))
+            colore = leggi_impostazioni().get("colore", "Nero")
+            self.colore.set(colore if colore in ("Bianco", "Nero") else "Nero")
             self._istantanea = self.configurazione()
         if ripristino:                             # riaperta dopo un cambio di tema
             self.applica_configurazione(ripristino["config"])
@@ -2715,8 +2717,7 @@ class App(tk.Tk):
                 self.geometry(ripristino["geometria"])
             self._aggiorna_nome()
         self.colore.trace_add("write", lambda *_: self._controlla_tema())
-        if self._dpi:
-            self.after(1000, self._controlla_dpi)
+
         self.aggiorna()
         barra_titolo_scura(self)
 
@@ -2831,7 +2832,7 @@ class App(tk.Tk):
             "n_driver": N_DRIVER_DEFAULT,
             "driver": [{k: valore_driver_default(d, k) for k in ["tipo", "camera"] + CAMPI_DRIVER}
                        for d in DRIVER_DEFAULT[:MAX_DRIVER]],
-            "colore": "Bianco",
+            "colore": "Nero",
             "vincolo": VINCOLI[0],
             "metodo": METODI[0],
             "pannelli_custom": {},
@@ -2866,8 +2867,10 @@ class App(tk.Tk):
         self.n_driver.set(max(1, min(MAX_DRIVER, int(c.get("n_driver", N_DRIVER_DEFAULT)))))
         self.driver_corrente = 0
         self._ricostruisci_driver()
-        if c.get("colore") in PALETTE:
+        if c.get("colore") in ("Bianco", "Nero"):
             self.colore.set(c["colore"])
+        elif c.get("colore") == "Olografico":          # tema tolto: diventa Nero
+            self.colore.set("Nero")
         self.colore_cassa.set(c.get("colore_cassa", "") if re.fullmatch(r"#[0-9a-fA-F]{6}", c.get("colore_cassa", "")) else "")
         self._caricamento = False
         self.custom = {}
@@ -2995,33 +2998,14 @@ class App(tk.Tk):
         self.colore_cassa.set(colore)
 
     def _controlla_tema(self):
-        """'Olografico' cambia tutta l'interfaccia: si salva lo stato, si chiude la
-        finestra e se ne riapre una nuova con il tema giusto (vedi main)."""
-        colore = self.colore.get()
-        scrivi_impostazioni(colore=colore)
-        tema = "Olografico" if colore == "Olografico" else "Orokin"
-        if tema == TEMA or self._riavvio is not None:
-            return
-        self._riavvia(tema)
+        """Bianco/Nero cambia solo il colore della cassa: si ricorda la scelta, niente riavvio."""
+        scrivi_impostazioni(colore=self.colore.get())
 
     def _riavvia(self, tema):
         self._riavvio = {"tema": tema, "nome": self.nome_config, "istantanea": self._istantanea,
                          "geometria": self.geometry(), "zoomed": self.state() == "zoomed",
                          "pos": [self.winfo_rootx() + 40, self.winfo_rooty() + 40]}
         self.after_idle(self._esegui_riavvio)
-
-    def _controlla_dpi(self):
-        """Se la finestra è stata spostata su un monitor con un'altra scala (per
-        esempio dal fisso al laptop), si riapre lì con le misure giuste: Tk da solo
-        non ingrandisce scritte e disegni. Aspetta che il tasto del mouse sia
-        rilasciato, così non riparte a metà trascinamento."""
-        if self._riavvio is not None or not self.winfo_exists():
-            return
-        dpi = dpi_finestra(self)
-        if dpi and dpi != self._dpi and not tasto_mouse_premuto():
-            self._riavvia(TEMA)
-            return
-        self.after(700, self._controlla_dpi)
 
     def _esegui_riavvio(self):
         """Riapre il programma in un processo nuovo con il tema scelto e lo stato
@@ -3763,7 +3747,7 @@ class App(tk.Tk):
         self.scritta_colore.bind("<Enter>", lambda _e: self.scritta_colore.configure(fg=ORO_CHIARO))
         self.scritta_colore.bind("<Leave>", lambda _e: self.scritta_colore.configure(fg=T("#ffffff")))
         self.scritta_colore.bind("<Button-1>", lambda _e: self.colore.set(
-            {"Bianco": "Nero", "Nero": "Olografico"}.get(self.colore.get(), "Bianco")))
+            "Bianco" if self.colore.get() == "Nero" else "Nero"))
         self.bind("<Return>", self._conferma_nascondi)
         self.bind("<KP_Enter>", self._conferma_nascondi)
         self.bind("<Escape>", self._esc)
@@ -4424,15 +4408,17 @@ class App(tk.Tk):
         rinforzi, err_r = self.leggi_rinforzi(p)
         custom, err_c = self.leggi_custom(p)
         err_r += err_c
-        # rinforzi che cadrebbero sotto la flangia di un driver: non toccano quel pannello
+        # rinforzi che cadrebbero sotto la flangia di un driver: vanno intagliati
         for rf in rinforzi:
+            sotto = []
             for numero, d in drivers:
                 a_n, iu, iv = ASSI_FACCIA[d["_faccia"]]
                 if rf["k"] in (iu, iv):
                     centro = d["_uv"][0] if rf["k"] == iu else d["_uv"][1]
                     if abs(rf["c"] - centro) < d["flangia"] / 2 + rf["sp"] / 2:
-                        avvisi.append(f"{rf['nome']} passa sotto il driver {numero}: va intagliato attorno al cestello "
-                                      f"(sul {NOMI_FACCE[d['_faccia']].split()[-1]} appoggia solo fuori dalla flangia)")
+                        sotto.append(str(numero))
+            if sotto:
+                avvisi.append(f"{rf['nome']}: intagliare attorno a driver {', '.join(sotto)}")
         if avvisi and not err_d:
             self.stato.set("  ◆  ".join(avvisi))
         if err_r:
@@ -4560,10 +4546,9 @@ def main():
         except (OSError, ValueError):
             ripristino = None
     if ripristino:
-        imposta_tema(ripristino["tema"])
+        imposta_tema("Orokin")
     else:
-        colore = leggi_impostazioni().get("colore", "Bianco")
-        imposta_tema("Olografico" if colore == "Olografico" else "Orokin")
+        imposta_tema("Orokin")
     App(ripristino).mainloop()
 
 
