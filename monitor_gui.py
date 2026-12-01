@@ -3506,7 +3506,7 @@ class App(tk.Tk):
         f = cornice.interno
         testa = self._frame(f)
         testa.pack(fill="x")
-        TitoloCerchi(testa, "PANNELLI\nDI\nRINFORZO", self.f_titolo, 13).pack(side="left")
+        TitoloCerchi(testa, "RINFORZI", self.f_titolo, 15).pack(side="left", pady=(2, 0))
         Pulsante(testa, "+", self.f_pulsante, 30, comando=self._aggiungi_rinforzo).pack(side="right")
 
         # area scorrevole con la rotella
