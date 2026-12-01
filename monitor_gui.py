@@ -1045,6 +1045,36 @@ class SferaColori(tk.Canvas):
         self.al_clic(matplotlib.colors.to_hex(rgb))
 
 
+class CellaValore(tk.Canvas):
+    """Casella di sola lettura con il bordo d'oro arrotondato delle cornici: per
+    le tabelle di risultati. Si ridisegna da sola quando cambia la variabile."""
+
+    def __init__(self, genitore, variabile, font, larghezza=64, colore=None, grassetto=False):
+        f = tkfont.Font(root=genitore, font=font)
+        self.h = f.metrics("linespace") + 10
+        super().__init__(genitore, width=larghezza, height=self.h, bg=NERO, highlightthickness=0, bd=0)
+        self.var, self.font, self.w, self.colore = variabile, font, larghezza, colore
+        self.grassetto = grassetto
+        self._img = immagine_arrotondata(larghezza, self.h, 7, ["#2c271c", "#c2a466", "#3d3524"], NERO_CAMPO)
+        self._traccia = variabile.trace_add("write", lambda *_: self._ridisegna())
+        self.bind("<Destroy>", lambda _e: self._stacca(), add="+")
+        self._ridisegna()
+
+    def _stacca(self):
+        try:
+            self.var.trace_remove("write", self._traccia)
+        except tk.TclError:
+            pass
+
+    def _ridisegna(self):
+        if not self.winfo_exists():
+            return
+        self.delete("all")
+        self.create_image(0, 0, image=self._img, anchor="nw")
+        self.create_text(self.w - 9, self.h / 2, text=self.var.get(), anchor="e", font=self.font,
+                         fill=self.colore or (ORO_CHIARO if self.grassetto else ARGENTO))
+
+
 class SlideVerticale(tk.Canvas):
     """Cursore verticale in stile Orokin. Due aspetti:
     "barra":    riempimento dorato dal basso fino al valore (min..max a passi);
@@ -2046,15 +2076,15 @@ def disegna_spettro(ax, fc1, fc2, modi):
     for x0, x1, nome in [(20, fc1, "WOOFER"), (fc1, fc2, "MEDIO"), (fc2, 20000, "TWEETER")]:
         ax.text(np.sqrt(x0 * x1), 0.93, nome, ha="center", va="top", fontsize=8, color=ORO)
 
-    # crossover: filo chiaro con alone dorato; 1' in alto, 2' in basso
+    # crossover: filo chiaro con alone dorato; 1' e 2' entrambi in alto
     for fc in (fc1, fc2):
         ax.axvline(fc, color=ORO_MEDIO, lw=5, alpha=0.35)
         ax.axvline(fc, color=ORO_CHIARO, lw=1.4)
     # etichette a distanza fissa in punti dal bordo, indipendente dall'altezza del grafico
     ax.annotate("1'", (fc1, 1), xycoords=("data", "axes fraction"), xytext=(0, 4),
                 textcoords="offset points", ha="center", va="bottom", fontsize=11, color=ORO_CHIARO)
-    ax.annotate("2'", (fc2, 0), xycoords=("data", "axes fraction"), xytext=(0, -17),
-                textcoords="offset points", ha="center", va="top", fontsize=11, color=ORO_CHIARO)
+    ax.annotate("2'", (fc2, 1), xycoords=("data", "axes fraction"), xytext=(0, 4),
+                textcoords="offset points", ha="center", va="bottom", fontsize=11, color=ORO_CHIARO)
 
     # pannelli in alto, aria interna in basso, porta reflex su tutta l'altezza
     fasce = {"Aria interna": (0.05, 0.38), "Porta reflex": (0.0, 1.0)}
@@ -2063,7 +2093,7 @@ def disegna_spettro(ax, fc1, fc2, modi):
         y0, y1 = fasce.get(gruppo, (0.45, 0.82))
         for f in frequenze[:12 if gruppo != "Aria interna" else 10]:
             if 20 <= f <= 20000:
-                ax.axvline(f, ymin=y0, ymax=y1, color=colore, lw=1.6 if gruppo == "Porta reflex" else 1,
+                ax.axvline(f, ymin=y0, ymax=y1, color=colore, lw=1.8 if gruppo == "Porta reflex" else 1.4,
                            ls="--" if gruppo == "Porta reflex" else "-")
 
     # riquadro del grafico con angoli arrotondati: tutto il contenuto viene
@@ -2072,7 +2102,8 @@ def disegna_spettro(ax, fc1, fc2, modi):
     fig = ax.figure
     h_px = fig.get_figheight() * fig.dpi
     if h_px > 120:                                    # spazio fisso per 1', 2' e scritte
-        fig.subplots_adjust(top=1 - 28 / h_px, bottom=66 / h_px)
+        fig.subplots_adjust(top=1 - 26 / h_px, bottom=46 / h_px, left=14 / (fig.get_figwidth() * fig.dpi),
+                            right=1 - 14 / (fig.get_figwidth() * fig.dpi))
     bb = ax.get_window_extent()
     aspetto = bb.width / bb.height if bb.height > 0 else 3.0
     raggio_px = 10
@@ -2754,7 +2785,8 @@ class App(tk.Tk):
         self.materiale = tk.StringVar(value="PETG")
         self.tipo_infill = tk.StringVar(value=TIPI_INFILL[0])
         self.risultati = {k: tk.StringVar(value="—") for k in list(COLORI_MODI) + list(COLORI_ALTRI)}
-        self.risultati_altri = {k: tk.StringVar(value="") for k in list(COLORI_MODI) + list(COLORI_ALTRI)}
+        self.risultati_n = {k: [tk.StringVar(value="") for _ in range(4)]
+                            for k in list(COLORI_MODI) + list(COLORI_ALTRI)}
         self.vincolo = tk.StringVar(value=VINCOLI[0])
         self.metodo = tk.StringVar(value=METODI[0])
         self.avvisi_crossover = tk.StringVar(value="")
@@ -4363,22 +4395,26 @@ class App(tk.Tk):
         ris = self._frame(f)
         ris.grid(row=3, column=0, sticky="ew", padx=4, pady=(12, 0))
         TitoloCerchi(ris, "MODI NATURALI", self.f_titolo, 20 if TEMA == "Olografico" else 22).grid(
-            row=0, column=0, columnspan=4, sticky="w", pady=(0, 4))
+            row=0, column=0, columnspan=8, sticky="w", pady=(0, 4))
+        # tabella: per ogni gruppo i primi 5 modi in caselle con il bordo d'oro
         colori = dict(COLORI_MODI, **COLORI_ALTRI)
-        for r, gruppo in enumerate(colori, start=1):
+        for i, testa in enumerate(["1°", "2°", "3°", "4°", "5°"]):
+            tk.Label(ris, text=testa, bg=NERO, fg=ARGENTO_SC, font=self.f_mono_p).grid(
+                row=1, column=2 + i, pady=(0, 2))
+        tk.Label(ris, text="Hz", bg=NERO, fg=ARGENTO_SC, font=self.f_mono_p).grid(row=1, column=7, padx=(4, 0))
+        for r, gruppo in enumerate(colori, start=2):
             tk.Label(ris, text="◆", bg=NERO, fg=colori[gruppo]).grid(row=r, column=0, sticky="w")
-            self._etichetta(ris, gruppo).grid(row=r, column=1, sticky="w", padx=(6, 18))
-            self._valore(ris, self.risultati[gruppo]).grid(row=r, column=2, sticky="e")
-            self._etichetta(ris, "Hz").grid(row=r, column=3, sticky="w", padx=(6, 0))
-            # i 4 modi successivi del gruppo, più piccoli
-            tk.Label(ris, textvariable=self.risultati_altri[gruppo], bg=NERO, fg=ARGENTO_SC,
-                     font=self.f_numero).grid(row=r, column=4, sticky="w", padx=(14, 0))
-        r = len(colori) + 1
-        self._etichetta(ris, "Volume interno").grid(row=r, column=1, sticky="w", padx=(6, 24), pady=(6, 0))
-        self._valore(ris, self.volume).grid(row=r, column=2, sticky="e", pady=(6, 0))
+            self._etichetta(ris, gruppo).grid(row=r, column=1, sticky="w", padx=(6, 10))
+            CellaValore(ris, self.risultati[gruppo], (self.f_numero[0], 11, "bold"), 62,
+                        grassetto=True).grid(row=r, column=2, padx=2, pady=2)
+            for i in range(0 if gruppo == "Porta reflex" else 4):      # la porta ha un solo accordo
+                CellaValore(ris, self.risultati_n[gruppo][i], self.f_numero, 62).grid(
+                    row=r, column=3 + i, padx=2, pady=2)
+        r = len(colori) + 2
+        self._etichetta(ris, "Volume interno").grid(row=r, column=1, sticky="w", padx=(6, 10), pady=(6, 0))
+        CellaValore(ris, self.volume, (self.f_numero[0], 11, "bold"), 62, grassetto=True).grid(
+            row=r, column=2, padx=2, pady=(6, 0))
         self._etichetta(ris, "L").grid(row=r, column=3, sticky="w", padx=(6, 0), pady=(6, 0))
-        tk.Label(ris, text="primi 5 modi per gruppo", bg=NERO, font=self.f_mono_p, fg=ARGENTO_SC).grid(
-            row=0, column=2, columnspan=3, sticky="se", pady=(0, 6))
 
     # ---------------------------------------------------------- aggiornamento
     def _programma_aggiornamento(self):
@@ -4574,7 +4610,8 @@ class App(tk.Tk):
                 if len(distinti) == 5:
                     break
             self.risultati[gruppo].set(f"{distinti[0]}" if distinti else "—")
-            self.risultati_altri[gruppo].set("  ".join(str(x) for x in distinti[1:]))
+            for i in range(4):
+                self.risultati_n[gruppo][i].set(str(distinti[i + 1]) if i + 1 < len(distinti) else "")
         self.avvisi_crossover.set("\n".join(modi_vicini_ai_crossover(self._ultimi_modi, [p["fc1"], p["fc2"]])))
         if self.pannello_scelto:
             self.after_idle(self._disegna_pannello)
