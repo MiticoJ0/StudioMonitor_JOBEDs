@@ -34,7 +34,7 @@ from matplotlib.patches import FancyBboxPatch
 from matplotlib.path import Path as PercorsoMpl
 from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
 
@@ -254,41 +254,90 @@ def immagine_cerchio(diametro, colore, sfondo=NERO, ss=4):
     return ImageTk.PhotoImage(_CACHE_CERCHI[chiave])
 
 
-class TitoloCerchi(tk.Canvas):
-    """Titolo a lettere cerchiate (come 🅜🅞🅝🅘🅣🅞🅡): ogni lettera nera su un pallino
-    dorato, spazi e cifre normali in oro. Il pallino è disegnato con Pillow e la
-    lettera con il font dei titoli, così funziona con qualsiasi font installato.
-    '\n' nel testo va a capo."""
+# font per i titoli a lettere cerchiate nere (🅐…🅩, U+1F150…U+1F169): prima i font
+# che hanno i glifi veri, poi un sans grassetto per disegnarli a mano se mancano
+FONT_CERCHIATI = ["seguisym.ttf", "NotoSansCJK-Bold.ttc", "NotoSansSymbols2-Regular.ttf", "FreeSerif.ttf"]
+FONT_SANS_GRASSETTO = ["seguibl.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"]
+_CACHE_FONT_PIL = {}
 
-    def __init__(self, genitore, testo, font, diametro=22, colore=ORO, giustifica="left"):
+
+def font_pil(candidati, px, glifo=None):
+    """Primo font TrueType disponibile (cercato tra i font di sistema) che abbia il
+    glifo indicato, alla dimensione px. None se nessuno va bene."""
+    chiave = (tuple(candidati), px, glifo)
+    if chiave in _CACHE_FONT_PIL:
+        return _CACHE_FONT_PIL[chiave]
+    trovato = None
+    for nome in candidati:
+        try:
+            f = ImageFont.truetype(nome, px)
+        except OSError:
+            continue
+        if glifo is not None:
+            m = f.getmask(glifo)
+            vuoto = f.getmask("\U0010FFFD")             # glifo "mancante" del font
+            if m.getbbox() is None or (m.size == vuoto.size and bytes(m) == bytes(vuoto)):
+                continue
+        trovato = f
+        break
+    _CACHE_FONT_PIL[chiave] = trovato
+    return trovato
+
+
+class TitoloCerchi(tk.Canvas):
+    """Titolo in lettere cerchiate nere, come 🅜🅞🅝🅘🅣🅞🅡: pallino dorato pieno con la
+    lettera "scavata" (nera). Usa i glifi Unicode veri se un font di sistema li ha
+    (su Windows Segoe UI Symbol), altrimenti li disegna uguali a mano. Tutto è
+    disegnato in un'unica immagine ai pixel reali dello schermo (scala di Windows
+    inclusa), con ogni lettera centrata sul suo pallino. '\n' va a capo."""
+
+    def __init__(self, genitore, testo, _font=None, diametro=22, colore=ORO):
         super().__init__(genitore, bg=NERO, highlightthickness=0, bd=0)
-        self._immagini = []
-        f_lettera = tkfont.Font(family=font[0], size=-int(round(diametro * 0.68)), weight="bold")
-        f_altro = tkfont.Font(family=font[0], size=-int(round(diametro * 0.72)), weight="bold")
-        passo, spazio, interlinea = diametro + 2, int(diametro * 0.55), diametro + 4
+        scala = max(1.0, float(self.tk.call("tk", "scaling")) / (96 / 72))
+        D = int(round(diametro * scala))
+        passo, spazio, interlinea = D + max(2, round(2 * scala)), int(D * 0.5), D + round(4 * scala)
+        sans = font_pil(FONT_SANS_GRASSETTO, int(D * 0.74)) or ImageFont.load_default()
+        simboli = None
+        prova = font_pil(FONT_CERCHIATI, 100, "\U0001F15C")
+        if prova is not None:                            # dimensione per cui il pallino è alto D
+            x0, y0, x1, y1 = prova.getbbox("\U0001F15C")
+            simboli = font_pil(FONT_CERCHIATI, max(6, int(round(100 * D / max(y1 - y0, 1)))), "\U0001F15C")
+
         righe = testo.split("\n")
-        larghezze = []
-        for riga in righe:
-            larghezze.append(sum(passo if ch.isalpha() else spazio if ch == " " else f_altro.measure(ch) + 2
-                                 for ch in riga))
-        L = max(larghezze)
+
+        def largo(ch):
+            if "A" <= ch.upper() <= "Z":
+                return passo
+            if ch == " ":
+                return spazio
+            b = sans.getbbox(ch)
+            return b[2] - b[0] + max(2, round(2 * scala))
+        L = max(sum(largo(ch) for ch in r) for r in righe)
+        H = len(righe) * interlinea - (interlinea - D)
+        img = Image.new("RGB", (max(L, 1), max(H, 1)), NERO)
+        dis = ImageDraw.Draw(img)
+
+        def centra(font, ch, cx, cy, colore_testo):
+            b = dis.textbbox((0, 0), ch, font=font)
+            dis.text((cx - (b[0] + b[2]) / 2, cy - (b[1] + b[3]) / 2), ch, font=font, fill=colore_testo)
+
         for i, riga in enumerate(righe):
-            x = (L - larghezze[i]) / 2 if giustifica == "center" else 0
-            y = i * interlinea
+            x, cy = 0, i * interlinea + D / 2
             for ch in riga:
-                if ch.isalpha():
-                    im = immagine_cerchio(diametro, colore)
-                    self._immagini.append(im)
-                    self.create_image(x, y, image=im, anchor="nw")
-                    self.create_text(x + diametro / 2, y + diametro / 2 + 0.5, text=ch.upper(),
-                                     fill=NERO, font=f_lettera)
-                    x += passo
-                elif ch == " ":
-                    x += spazio
-                else:
-                    self.create_text(x, y + diametro / 2, text=ch, fill=ORO, font=f_altro, anchor="w")
-                    x += f_altro.measure(ch) + 2
-        self.configure(width=L, height=len(righe) * interlinea - 4)
+                if "A" <= ch.upper() <= "Z":
+                    cx = x + D / 2
+                    if simboli is not None:
+                        centra(simboli, chr(0x1F150 + ord(ch.upper()) - 65), cx, cy, colore)
+                    else:
+                        dis.ellipse([x, cy - D / 2, x + D - 1, cy + D / 2 - 1], fill=colore)
+                        centra(sans, ch.upper(), cx, cy, NERO)
+                elif ch != " ":
+                    b = dis.textbbox((0, 0), ch, font=sans)
+                    dis.text((x - b[0], cy - (b[1] + b[3]) / 2), ch, font=sans, fill=colore)
+                x += largo(ch)
+        self._immagine = ImageTk.PhotoImage(img)
+        self.create_image(0, 0, image=self._immagine, anchor="nw")
+        self.configure(width=img.width, height=img.height)
 
 
 def immagine_linguetta(w, h, raggio, strati, riempimento):
@@ -3147,7 +3196,7 @@ class App(tk.Tk):
         f = cornice.interno
         testa = self._frame(f)
         testa.pack(fill="x")
-        TitoloCerchi(testa, "PANNELLI DI\nRINFORZO", self.f_titolo, 17).pack(side="left")
+        TitoloCerchi(testa, "PANNELLI\nDI\nRINFORZO", self.f_titolo, 16).pack(side="left")
         Pulsante(testa, "+", self.f_pulsante, 30, comando=self._aggiungi_rinforzo).pack(side="right")
 
         # area scorrevole con la rotella
