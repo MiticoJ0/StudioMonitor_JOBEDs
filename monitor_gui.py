@@ -4352,6 +4352,9 @@ class App(tk.Tk):
 
     # --- mouse
     def _xo_premi(self, e):
+        if self._xo_editor:                      # clic sul foglio = conferma il valore che si scriveva
+            self._xo_chiudi_editor(salva=True)
+            return
         g = self._xo_passo()
         if self._xo_strumento:
             tipo = self._xo_strumento
@@ -4548,6 +4551,9 @@ class App(tk.Tk):
                     row=riga, column=col + 1, sticky="w", pady=1)
 
     def _xo_elimina(self, e):
+        if self._xo_editor:
+            self._xo_chiudi_editor(salva=False)
+            return
         if self._xo_strumento:
             self._scegli_strumento(self._xo_strumento)
             return
@@ -4603,6 +4609,8 @@ class App(tk.Tk):
 
     def _xo_vai(self, passo):
         """Ctrl+Z / Ctrl+Y nella scheda Elettrica: passi del circuito."""
+        if self._xo_editor:
+            self._xo_chiudi_editor(salva=False)
         nuovo = self._xo_indice + passo
         if not 0 <= nuovo < len(self._xo_storia):
             return
@@ -4801,6 +4809,8 @@ class App(tk.Tk):
         self.circuito = {"comp": [dict(c) for c in circ.get("comp", [])],
                          "fili": [list(f) for f in circ.get("fili", [])]}
         if hasattr(self, "tela_schema"):
+            if self._xo_editor:
+                self._xo_chiudi_editor(salva=False)
             self._xo_azzera_storia()
             self._disegna_circuito()
         self._programma_elettrica()
