@@ -2070,6 +2070,11 @@ def disegna_stl_driver(ax, X, Y, Z, d, tri, cam, massimo=7000):
     P = orienta_driver(tri - tri.reshape(-1, 3).mean(axis=0))
     if len(P) > massimo:
         P = P[:: int(np.ceil(len(P) / massimo))]
+    # scala automatica: gli STL dei costruttori sono spesso in metri o pollici;
+    # si porta il diametro del modello a quello della flangia scritto nella scheda
+    diam = max(np.ptp(P[..., 0]), np.ptp(P[..., 1]))
+    if diam > 1e-9 and d.get("flangia", 0) > 0:
+        P = P * (d["flangia"] / diam)
     zmax = P[..., 2].max()
     cx = (P[..., 0].max() + P[..., 0].min()) / 2
     cy = (P[..., 1].max() + P[..., 1].min()) / 2
