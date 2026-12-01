@@ -2109,12 +2109,11 @@ C_ARIA = 343.0                      # velocità del suono nell'aria [m/s]
 VINCOLI = ["Pareti reali", "Incastrati", "Appoggiati"]
 # "Pareti reali": i bordi esterni sono incastri ELASTICI. La parete accanto (stesso
 # spessore, campata L nella direzione della profondità del pannello) resiste alla
-# rotazione con k = K · D_adiacente / L. La teoria delle travi darebbe K = 3–4; il
-# valore K = 15 è tarato sul modello Ansys della cassa (free-air, pareti 20 mm con
-# guscio 5 e celle 50/2: primo modo del frontale 474,5 Hz), perché lo spigolo con
-# la sua zona piena irrigidisce più di una semplice trave.
+# rotazione con k = K · D_adiacente / L, K = 4 (trave con l'altro estremo
+# incastrato). Verificato con Ansys (cassa free-air con pannello a croce: i modi
+# dei pannelli 859–928 Hz, l'app 814–966 Hz).
 # I bordi sui rinforzi interni restano appoggi. Si calcola alle differenze finite.
-K_PARETE = 15.0
+K_PARETE = 4.0
 METODI = ["Rayleigh", "Differenze finite"]
 COLORI_ALTRI = {"Aria interna": "#b388ff", "Porta reflex": "#ffb74d"}
 
