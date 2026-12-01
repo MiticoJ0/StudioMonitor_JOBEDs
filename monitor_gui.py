@@ -3247,6 +3247,9 @@ class App(tk.Tk):
         self._barra_superiore()
         principale = self._frame(self)
         principale.pack(fill="both", expand=True, padx=14, pady=(10, 14))
+        self._pagina_meccanica = principale
+        # scheda ELETTRICA: per ora una pagina vuota (crossover, risposta, ... arriveranno qui)
+        self._pagina_elettrica = self._frame(self)
         principale.columnconfigure(0, weight=2, uniform="col")
         principale.columnconfigure(1, weight=1, uniform="col")
         principale.rowconfigure(0, weight=1)
@@ -3267,11 +3270,29 @@ class App(tk.Tk):
         if TEMA == "Olografico":                    # arabeschi dorati negli spazi tra i riquadri
             sfondo_filigrana(self, self)            # gli altri contenitori la mettono in _frame
 
+    def _cambia_scheda(self):
+        """Mostra la pagina della scheda scelta in alto."""
+        if self.scheda.get() == "Elettrica":
+            self._pagina_meccanica.pack_forget()
+            self._pagina_elettrica.pack(fill="both", expand=True, padx=14, pady=(10, 14))
+        else:
+            self._pagina_elettrica.pack_forget()
+            self._pagina_meccanica.pack(fill="both", expand=True, padx=14, pady=(10, 14))
+
     # ------------------------------------------------ barra configurazioni
     def _barra_superiore(self):
         barra = self._frame(self)
         barra.pack(fill="x", padx=14, pady=(10, 8))
         TitoloCerchi(barra, "CONFIGURAZIONE", self.f_titolo, 22 if TEMA == "Olografico" else 24).pack(side="left", padx=(4, 12))
+        # schede come i fogli di Excel, nello stile dei tasti materiale (PETG):
+        # ELETTRICA (per ora vuota) e MECCANICA (tutta la pagina della cassa)
+        self.scheda = tk.StringVar(value="Meccanica")
+        schede = self._frame(barra)
+        schede.pack(side="left", padx=(0, 18))
+        for i, nome in enumerate(("Elettrica", "Meccanica")):
+            Pulsante(schede, nome.upper(), self.f_pulsante, 130, variabile=self.scheda,
+                     valore=nome).pack(side="left", padx=(0 if i == 0 else 4, 0))
+        self.scheda.trace_add("write", lambda *_: self._cambia_scheda())
         self.p_config = Pulsante(barra, "senza nome  ▾", self.f_pulsante, 240,
                                  comando=self._menu_configurazioni)
         self.p_config.pack(side="left")
