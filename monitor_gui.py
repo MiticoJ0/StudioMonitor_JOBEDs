@@ -144,7 +144,11 @@ DEFAULT = {
     "cella": 30.0,                          # infill "Celle": passo delle costole (mm)
     "raccordo": 5.0,
     "triangoli": 0.0,                       # cateto dei rinforzi angolari triangolari (mm), 0 = niente
-    "bracci": 40.0,                         # lunghezza di ogni braccio dall'angolo lungo lo spigolo (mm), 0 = tutto lo spigolo
+    "bracci": 40.0,
+    "guida_h": 2.0,                         # guide d'incollaggio: altezza della guida maschio (mm)
+    "guida_w": 5.0,                         # larghezza della traccia (mm)
+    "guida_d": 6.0,                         # distanza della guida dal bordo esterno (mm)
+    "gioco": 0.2,                           # gioco per lato tra maschio e femmina (mm)                         # lunghezza di ogni braccio dall'angolo lungo lo spigolo (mm), 0 = tutto lo spigolo
     "E": 2.0, "rho": 1270.0, "nu": 0.38,    # proprietà del materiale (GPa, kg/m³, -)
     "porta_d": 0.0, "porta_l": 100.0,       # porta reflex: diametro e lunghezza (mm), 0 = cassa chiusa
     "fc1": 400.0,                           # woofer / medio
@@ -1043,6 +1047,48 @@ class SferaColori(tk.Canvas):
         tinta = (np.arctan2(-y, x) / (2 * np.pi)) % 1.0
         rgb = matplotlib.colors.hsv_to_rgb([tinta, min(r, 1.0), 1.0])
         self.al_clic(matplotlib.colors.to_hex(rgb))
+
+
+class SceltaQuadretti(tk.Canvas):
+    """Fila di quadretti (es. gioco 0,1 … 1,0 mm): clic su un quadretto = quel
+    valore; si colorano di bianco i quadretti fino a quello scelto."""
+
+    def __init__(self, genitore, variabile, valori, font, lato=13):
+        super().__init__(genitore, width=len(valori) * (lato + 3) + 2, height=lato + 4, bg=NERO,
+                         highlightthickness=0, bd=0, cursor="hand2")
+        self.var, self.valori, self.lato = variabile, valori, lato
+        self._traccia = variabile.trace_add("write", lambda *_: self._ridisegna())
+        self.bind("<Destroy>", lambda _e: self._stacca(), add="+")
+        self.bind("<Button-1>", self._clic)
+        self.bind("<B1-Motion>", self._clic)
+        self._ridisegna()
+
+    def _stacca(self):
+        try:
+            self.var.trace_remove("write", self._traccia)
+        except tk.TclError:
+            pass
+
+    def _indice(self):
+        try:
+            v = float(str(self.var.get()).replace(",", "."))
+        except ValueError:
+            return -1
+        return int(np.argmin([abs(v - x) for x in self.valori]))
+
+    def _clic(self, e):
+        i = int(min(max((e.x - 1) // (self.lato + 3), 0), len(self.valori) - 1))
+        self.var.set(f"{self.valori[i]:g}")
+
+    def _ridisegna(self):
+        self.delete("all")
+        k = self._indice()
+        for i in range(len(self.valori)):
+            x = 1 + i * (self.lato + 3)
+            pieno = i <= k
+            self.create_rectangle(x, 2, x + self.lato, 2 + self.lato, width=1,
+                                  outline=ORO_CHIARO if pieno else ORO_SCURO,
+                                  fill=T("#f4f1e8") if pieno else NERO_CAMPO)
 
 
 class CellaValore(tk.Canvas):
@@ -2021,6 +2067,107 @@ def disegna_bagliore(ax, dim, colore, cam, solo_davanti=False):
                     solid_capstyle="round")
 
 
+def pezzi_stampa(dim, t, gd, gw, gh, gioco):
+    """Cassa divisa in pannelli da stampare, come parallelepipedi (x0,x1,y0,y1,z0,z1)
+    con un tipo: "corpo", "maschio" (guida in rilievo) o "femmina" (fondo della
+    scanalatura, per colorarla).
+      sopra / sotto: lastre X × Y × t con la scanalatura (femmina) sul lato interno:
+                     un anello rettangolare a distanza gd - gioco dal bordo, largo
+                     gw + 2·gioco e profondo gh + gioco;
+      fronte / retro: X × t × (Z - 2t); fianchi: t × (Y - 2t) × (Z - 2t):
+                     guida maschio sopra e sotto, alta gh, larga gw, a gd dal bordo.
+    Le guide di tutti i pannelli centrali formano lo stesso anello chiuso."""
+    X, Y, Z = dim
+
+    def anello(d, w):
+        """L'anello largo w a distanza d dal bordo, come 4 rettangoli (x0, x1, y0, y1)."""
+        return [(d, X - d, d, d + w), (d, X - d, Y - d - w, Y - d),
+                (d, d + w, d + w, Y - d - w), (X - d - w, X - d, d + w, Y - d - w)]
+
+    def taglia(r, f):
+        x0, x1, y0, y1 = max(r[0], f[0]), min(r[1], f[1]), max(r[2], f[2]), min(r[3], f[3])
+        return (x0, x1, y0, y1) if x1 - x0 > 1e-6 and y1 - y0 > 1e-6 else None
+
+    impronte = {"fronte": (0, X, 0, t), "retro": (0, X, Y - t, Y), "sx": (0, t, t, Y - t), "dx": (X - t, X, t, Y - t)}
+    pezzi = {}
+    for f, (x0, x1, y0, y1) in impronte.items():
+        lista = [((x0, x1, y0, y1, t, Z - t), "corpo")]
+        for r in anello(gd, gw):
+            q = taglia(r, (x0, x1, y0, y1))
+            if q:
+                lista.append(((*q, Z - t, Z - t + gh), "maschio"))
+                lista.append(((*q, t - gh, t), "maschio"))
+        pezzi[f] = lista
+    # lastre con la scanalatura: sotto la parte piena, la fascia forata dall'anello
+    gf, wf, hf = gd - gioco, gw + 2 * gioco, gh + gioco
+    for f, (zp0, zp1, zs0, zs1) in {"sopra": (Z - t + hf, Z, Z - t, Z - t + hf),
+                                    "sotto": (0, t - hf, t - hf, t)}.items():
+        lista = [((0, X, 0, Y, zp0, zp1), "corpo")]
+        # fuori dall'anello: cornice; dentro: rettangolo centrale
+        lista += [((0, X, 0, gf, zs0, zs1), "corpo"), ((0, X, Y - gf, Y, zs0, zs1), "corpo"),
+                  ((0, gf, gf, Y - gf, zs0, zs1), "corpo"), ((X - gf, X, gf, Y - gf, zs0, zs1), "corpo"),
+                  ((gf + wf, X - gf - wf, gf + wf, Y - gf - wf, zs0, zs1), "corpo")]
+        fondo = zs1 - 0.05 if f == "sopra" else zs0 + 0.05
+        for r in anello(gf, wf):
+            lista.append(((r[0], r[1], r[2], r[3], fondo, fondo), "femmina"))
+        pezzi[f] = lista
+    return pezzi
+
+
+def disegna_pezzo(ax, geo, faccia, pezzi, cam, colore_base):
+    """Il pannello scelto in STAMPA 3D: corpo, guide maschio in oro, fondo della
+    scanalatura femmina in rosso scuro, fori dei driver."""
+    ax.clear()
+    ax.set_axis_off()
+    ax.set_facecolor(NERO)
+    tinte = {"corpo": np.array(colore_base), "maschio": np.array(matplotlib.colors.to_rgb("#d9b45a")),
+             "femmina": np.array(matplotlib.colors.to_rgb("#b0402c"))}
+    luce = np.array([0.35, -0.55, 0.75]); luce /= np.linalg.norm(luce)
+    quad, colori = [], []
+    tutti = []
+    for (x0, x1, y0, y1, z0, z1), tipo in pezzi:
+        v = np.array([[x, y, z] for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)], dtype=float)
+        tutti.append(v)
+        facce = [((0, 1, 3, 2), (-1, 0, 0)), ((4, 5, 7, 6), (1, 0, 0)), ((0, 1, 5, 4), (0, -1, 0)),
+                 ((2, 3, 7, 6), (0, 1, 0)), ((0, 2, 6, 4), (0, 0, -1)), ((1, 3, 7, 5), (0, 0, 1))]
+        for idx, n in facce:
+            n = np.array(n, dtype=float)
+            if n @ cam <= 0 and tipo != "femmina":          # facce girate dall'altra parte: non servono
+                continue
+            P = v[list(idx)]
+            if np.ptp(P, axis=0).min() < 1e-9 and np.count_nonzero(np.ptp(P, axis=0) > 1e-9) < 2:
+                continue
+            quad.append(P)
+            colori.append(np.clip(tinte[tipo] * (0.55 + 0.45 * abs(n @ luce)), 0, 1))
+    ax.computed_zorder = False
+    pc = Poly3DCollection(quad, facecolors=colori, edgecolors=[tuple(c * 0.6) for c in colori], linewidths=0.4)
+    pc.set_zorder(1)
+    ax.add_collection3d(pc)
+    # fori dei driver: sulla faccia del pannello rivolta verso chi guarda, appena sopra
+    for d in geo["drivers"]:
+        if d["_faccia"] != faccia:
+            continue
+        a_n, iu, iv = ASSI_FACCIA[faccia]
+        segno = NORMALI[faccia][a_n]                     # -1: faccia esterna a coordinata 0
+        est = 0.0 if segno < 0 else geo["dim"][a_n]
+        intn = geo["t"] if segno < 0 else geo["dim"][a_n] - geo["t"]
+        c_n = est + segno * 0.6 if segno * cam[a_n] > 0 else intn - segno * 0.6
+        th = np.linspace(0, 2 * np.pi, 48)
+        P = np.zeros((48, 3))
+        P[:, a_n] = c_n
+        P[:, iu] = d["_uv"][0] + d["foro"] / 2 * np.cos(th)
+        P[:, iv] = d["_uv"][1] + d["foro"] / 2 * np.sin(th)
+        buco = Poly3DCollection([P], facecolors=[(0.03, 0.04, 0.06)], edgecolors=[ORO_MEDIO], linewidths=0.8)
+        buco.set_zorder(2)
+        ax.add_collection3d(buco)
+    V = np.vstack(tutti)
+    lo, hi = V.min(axis=0), V.max(axis=0)
+    ax.set_xlim(lo[0], hi[0])
+    ax.set_ylim(lo[1], hi[1])
+    ax.set_zlim(lo[2], hi[2])
+    ax.set_box_aspect(np.maximum(hi - lo, 1e-3), zoom=1.25)    # proporzioni vere, pannello grande
+
+
 def inviluppo_convesso(P):
     """Inviluppo convesso 2D (algoritmo della catena monotona)."""
     P = np.unique(np.round(P, 3), axis=0)
@@ -2807,6 +2954,10 @@ class App(tk.Tk):
 
         self.colore = tk.StringVar(value="Olografico")      # stile unico dell'app
         self.vista_cassa = tk.StringVar(value="Trasparente")  # "Trasparente" | "Pieno"
+        self.export_stl = tk.StringVar(value="Pannelli")      # "Solido unico" | "Pannelli"
+        self.modo_stampa = tk.StringVar(value="")             # "attivo" in modalità STAMPA 3D
+        self.pannello_stampa = None
+        self.ax_stampa = None
         self.colore_cassa = tk.StringVar(value="")     # "" = colore del tema, altrimenti "#rrggbb"
         self.rinforzi = []                  # lista di dizionari di StringVar
         self.custom = {}                    # faccia -> variabili dell'infill custom del pannello
@@ -2884,7 +3035,8 @@ class App(tk.Tk):
 
     def _etichetta(self, genitore, testo, **kw):
         kw.setdefault("font", self.f_etichetta)
-        return tk.Label(genitore, text=testo, bg=NERO, fg=ORO, **kw)
+        kw.setdefault("fg", ORO)
+        return tk.Label(genitore, text=testo, bg=NERO, **kw)
 
     def _valore(self, genitore, variabile, **kw):
         kw.setdefault("font", self.f_risultato)
@@ -2961,6 +3113,7 @@ class App(tk.Tk):
             "colore": self.colore.get(),
             "colore_cassa": self.colore_cassa.get(),
             "vista_cassa": self.vista_cassa.get(),
+            "export_stl": self.export_stl.get(),
             "vincolo": self.vincolo.get(),
             "metodo": self.metodo.get(),
             "pannelli_custom": {f: {k: var.get() for k, var in cv.items()} for f, cv in self.custom.items()},
@@ -2987,6 +3140,7 @@ class App(tk.Tk):
             "fori_pannelli": {},
             "colore_cassa": "",
             "vista_cassa": "Trasparente",
+            "export_stl": "Pannelli",
         }
 
     def applica_configurazione(self, c):
@@ -3017,6 +3171,7 @@ class App(tk.Tk):
         self._ricostruisci_driver()
         self.colore.set("Olografico")                   # stile unico, qualunque cosa ci sia nel file
         self.vista_cassa.set("Pieno" if c.get("vista_cassa") == "Pieno" else "Trasparente")
+        self.export_stl.set("Solido unico" if c.get("export_stl") == "Solido unico" else "Pannelli")
         self.colore_cassa.set(c.get("colore_cassa", "") if re.fullmatch(r"#[0-9a-fA-F]{6}", c.get("colore_cassa", "")) else "")
         self._caricamento = False
         self.custom = {}
@@ -3350,6 +3505,66 @@ class App(tk.Tk):
         self._suggerimento_sezione()
         self._ridisegna_3d()
 
+    # ------------------------------------------------------------ stampa 3D
+    def _attiva_stampa(self):
+        if self.modo_stampa.get():
+            self._esci_stampa()
+            return
+        if self.modo_seleziona.get():
+            self._esci_seleziona(ridisegna=False)
+        self.modo_stampa.set("attivo")
+        self.testo_stampa.configure(fg=ORO_CHIARO, bg=T("#151109"))
+        self.scelta_export.place(relx=1.0, rely=1.0, x=-10, y=-56, anchor="se")
+        self.ax3d.set_position([0.0, 0.0, 0.36, 1.0])      # la cassa piccola a sinistra
+        if self.ax_stampa is None:
+            self.ax_stampa = self.fig3d.add_axes([0.37, 0.06, 0.6, 0.88], projection="3d")
+        self._ridisegna_3d()
+
+    def _esci_stampa(self):
+        self.modo_stampa.set("")
+        self.pannello_stampa = None
+        self.testo_stampa.configure(fg=ORO, bg=NERO)
+        self.scelta_export.place_forget()
+        if self.ax_stampa is not None:
+            self.fig3d.delaxes(self.ax_stampa)
+            self.ax_stampa = None
+        self.ax3d.set_position([0.0, 0.0, 1.0, 1.0])
+        self._ridisegna_3d()
+
+    def _disegna_stampa(self):
+        """Parte destra della modalità STAMPA 3D."""
+        ax = self.ax_stampa
+        geo = self._ultimo_disegno
+        # il pannello sopra si guarda da sotto, così si vede la scanalatura
+        elev = -abs(self.ax3d.elev) if self.pannello_stampa == "sopra" else abs(self.ax3d.elev) \
+            if self.pannello_stampa == "sotto" else self.ax3d.elev
+        ax.view_init(elev=elev, azim=self.ax3d.azim)
+        ax.set_proj_type("ortho")
+        e, a = np.radians(elev), np.radians(self.ax3d.azim)
+        cam = np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
+        if self.export_stl.get() == "Solido unico":
+            ax.clear()
+            ax.set_axis_off()
+            ax.text2D(0.5, 0.5, "Solido unico: la cassa si esporta intera,\nsenza guide",
+                      transform=ax.transAxes, ha="center", va="center", color=ORO, fontsize=11)
+            return
+        if not self.pannello_stampa:
+            ax.clear()
+            ax.set_axis_off()
+            ax.text2D(0.5, 0.5, "Premi SELEZIONA e clicca un pannello\nper vederlo con le sue guide",
+                      transform=ax.transAxes, ha="center", va="center", color=ORO, fontsize=11)
+            return
+        p, _err = self.leggi_parametri()
+        pezzi = pezzi_stampa(geo["dim"], geo["t"], p.get("guida_d", 6), p.get("guida_w", 5),
+                             p.get("guida_h", 2), p.get("gioco", 0.2))
+        tinte = PALETTE.get(geo.get("colore", "Olografico"), PALETTE["Olografico"])
+        base = matplotlib.colors.to_rgb(geo["colore_cassa"]) if geo.get("colore_cassa") else \
+            tuple(np.array(tinte["esterno"]) * 0.75)
+        disegna_pezzo(ax, geo, self.pannello_stampa, pezzi[self.pannello_stampa], cam, base)
+        tipo = "femmina (scanalatura)" if self.pannello_stampa in ("sopra", "sotto") else "maschio (guida)"
+        ax.text2D(0.02, 0.98, f"{NOMI_FACCE[self.pannello_stampa]} · {tipo}", transform=ax.transAxes,
+                  ha="left", va="top", color=ORO_CHIARO, fontsize=10)
+
     # ------------------------------------------- seleziona: sezione di un pannello
     PIANI = {"XY": 2, "YZ": 0, "ZX": 1}                 # piano -> asse perpendicolare
 
@@ -3375,7 +3590,7 @@ class App(tk.Tk):
         self.slide_densita.place_forget()
         self.slide_perimetri.place_forget()
         self.menu_pannello.pack_forget()
-        self.ax3d.set_position([0.0, 0.0, 1.0, 1.0])
+        self.ax3d.set_position([0.0, 0.0, 0.36 if self.modo_stampa.get() else 1.0, 1.0])
         self.canvas3d.get_tk_widget().configure(cursor="")
         self.suggerimento.place_forget()
         if ridisegna:
@@ -3389,6 +3604,12 @@ class App(tk.Tk):
         self.suggerimento.place(x=12, y=124)
 
     def _scegli_pannello(self, faccia):
+        if self.modo_stampa.get():                  # STAMPA 3D: il pannello va a destra, in 3D
+            self.pannello_scelto = faccia
+            self.pannello_stampa = faccia
+            self.suggerimento.place_forget()
+            self._ridisegna_3d()
+            return
         self.pannello_scelto = faccia
         self.suggerimento.place_forget()        # la sotto-finestra dice già tutto
         self._mostra_menu_pannello(faccia)
@@ -3832,8 +4053,12 @@ class App(tk.Tk):
             evidenziati[("pannello", self.pannello_scelto)] = "sel"
         if self._sotto_cursore and self._sotto_cursore[0] not in self.selezionati:
             evidenziati[self._sotto_cursore[0]] = "hover"
+        if self.modo_stampa.get() and self.pannello_stampa:
+            evidenziati[("pannello", self.pannello_stampa)] = "sel"
         self._selezionabili = disegna_cassa(self.ax3d, self._ultimo_disegno, frozenset(self.nascosti),
                                             evidenziati, self.sezione, self._anteprima, self._limiti)
+        if self.modo_stampa.get() and self.ax_stampa is not None:
+            self._disegna_stampa()
         self.canvas3d.draw_idle()
         self.cubo.disegna(self.ax3d.elev, self.ax3d.azim)
 
@@ -3887,14 +4112,29 @@ class App(tk.Tk):
         self.piano_sezione.trace_add("write", lambda *_: self._cambia_piano())
         self.suggerimento = tk.Label(interno, bg=NERO, fg=ORO_CHIARO, font=self.f_numero, justify="left")
         # colore del filamento: scritta in basso a sinistra, oro al passaggio, clic = cambia
-        self.scritta_colore = tk.Label(interno, textvariable=self.vista_cassa, bg=NERO, fg=T("#ffffff"),
-                                       font=self.f_pulsante, cursor="hand2")
-        self.scritta_colore.place(x=12, rely=1.0, y=-10, anchor="sw")
-        # clic: cassa di vetro (si vede attraverso) oppure tutta piena
-        self.scritta_colore.bind("<Enter>", lambda _e: self.scritta_colore.configure(fg=ORO_MEDIO))
-        self.scritta_colore.bind("<Leave>", lambda _e: self.scritta_colore.configure(fg=T("#ffffff")))
-        self.scritta_colore.bind("<Button-1>", lambda _e: self.vista_cassa.set(
-            "Pieno" if self.vista_cassa.get() == "Trasparente" else "Trasparente"))
+        # tasto come quelli dei materiali: cassa di vetro (trasparente) oppure piena
+        self.scritta_colore = Pulsante(interno, self.vista_cassa.get(), self.f_pulsante, 112,
+                                       comando=lambda: self.vista_cassa.set(
+                                           "Pieno" if self.vista_cassa.get() == "Trasparente" else "Trasparente"))
+        self.scritta_colore.place(x=10, rely=1.0, y=-10, anchor="sw")
+        self.vista_cassa.trace_add("write", lambda *_: self.scritta_colore.imposta_testo(self.vista_cassa.get()))
+        # STAMPA 3D: riquadro dorato in basso a destra; a sinistra la cassa piccola,
+        # a destra il pannello scelto con SELEZIONA, con le guide d'incollaggio
+        self.riquadro_stampa = Cornice(interno, raggio=10, margine=4, adatta=True)
+        self.riquadro_stampa.place(relx=1.0, rely=1.0, x=-8, y=-8, anchor="se")
+        self.testo_stampa = tk.Label(self.riquadro_stampa.interno, text="STAMPA 3D", bg=NERO, fg=ORO,
+                                     font=(self.f_titolo[0], 12, "bold"), cursor="hand2", padx=10, pady=2)
+        self.testo_stampa.pack()
+        for w in (self.testo_stampa, self.riquadro_stampa):
+            w.bind("<Button-1>", lambda _e: self._attiva_stampa())
+        self.testo_stampa.bind("<Enter>", lambda _e: self.testo_stampa.configure(fg=ORO_MEDIO))
+        self.testo_stampa.bind("<Leave>", lambda _e: self.testo_stampa.configure(
+            fg=ORO_CHIARO if self.modo_stampa.get() else ORO))
+        self.scelta_export = self._frame(interno)          # solido unico / pannelli (solo in STAMPA 3D)
+        for i, nome in enumerate(("Solido unico", "Pannelli")):
+            Pulsante(self.scelta_export, nome, self.f_piccolo, 96, variabile=self.export_stl,
+                     valore=nome).pack(side="left", padx=(0 if i == 0 else 6, 0))
+        self.export_stl.trace_add("write", lambda *_: self._ridisegna_3d())
         self.bind("<Return>", self._conferma_nascondi)
         self.bind("<KP_Enter>", self._conferma_nascondi)
         self.bind("<Escape>", self._esc)
@@ -3906,9 +4146,17 @@ class App(tk.Tk):
         drv = self._frame(sotto)
         drv.pack(side="right", anchor="n")
         self._pannello_driver(drv)
-        rinf = self._frame(sotto)                         # tra parametri e driver
-        rinf.pack(side="right", fill="both", expand=True, padx=(10, 14))
+        centro = self._frame(sotto)                       # tra parametri e driver
+        centro.pack(side="right", fill="both", expand=True, padx=(10, 14))
+        centro.columnconfigure(0, weight=1, uniform="metà")
+        centro.columnconfigure(1, weight=1, uniform="metà")
+        centro.rowconfigure(0, weight=1)
+        rinf = self._frame(centro)                        # rinforzi: metà a sinistra
+        rinf.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
         self._pannello_rinforzi(rinf)
+        gui = self._frame(centro)                         # guide d'incollaggio: metà a destra
+        gui.grid(row=0, column=1, sticky="nsew")
+        self._pannello_guide(gui)
         # sotto-menu del pannello scelto con SELEZIONA (a sinistra dei rinforzi)
         self.menu_pannello = Cornice(sotto, raggio=12, margine=2)
         self.menu_pannello.configure(width=170)
@@ -3974,6 +4222,27 @@ class App(tk.Tk):
         rv["soppresso"].trace_add("write", lambda *_: self.after_idle(self._ricostruisci_rinforzi))
         return rv
 
+    def _pannello_guide(self, genitore):
+        """Guide lunghe per incollare i pannelli stampati: maschio sui pannelli
+        centrali, femmina (scanalatura) su sopra e sotto."""
+        cornice = Cornice(genitore, raggio=12, margine=2)
+        cornice.pack(fill="both", expand=True)
+        f = cornice.interno
+        TitoloCerchi(f, "GUIDE", self.f_titolo, 15).grid(row=0, column=0, columnspan=3, sticky="w", pady=(2, 8))
+        for r, (testo, chiave) in enumerate([("Altezza", "guida_h"), ("Larghezza", "guida_w"),
+                                             ("Dal bordo", "guida_d")], start=1):
+            self._etichetta(f, testo, font=self.f_mono_p).grid(row=r, column=0, sticky="w", pady=3)
+            self._entry(f, chiave, 4).grid(row=r, column=1, sticky="w", padx=(6, 4))
+            self._etichetta(f, "mm", font=self.f_mono_p).grid(row=r, column=2, sticky="w")
+        self._etichetta(f, "Gioco", font=self.f_mono_p).grid(row=4, column=0, sticky="w", pady=(8, 2))
+        tk.Label(f, textvariable=self.v["gioco"], bg=NERO, fg=ARGENTO, font=self.f_numero).grid(
+            row=4, column=1, sticky="w", padx=(6, 0), pady=(8, 2))
+        self._etichetta(f, "mm", font=self.f_mono_p).grid(row=4, column=2, sticky="w", pady=(8, 2))
+        SceltaQuadretti(f, self.v["gioco"], [round(0.1 * i, 1) for i in range(1, 11)], self.f_mono_p).grid(
+            row=5, column=0, columnspan=3, sticky="w")
+        self._etichetta(f, "maschio sui pannelli centrali,\nfemmina su sopra e sotto", font=self.f_mono_p,
+                        fg=ARGENTO_SC, justify="left").grid(row=6, column=0, columnspan=3, sticky="w", pady=(8, 0))
+
     def _pannello_rinforzi(self, genitore):
         """Sezione 'Pannelli di rinforzo': elenco a tendina (stile sottoassiemi)."""
         cornice = Cornice(genitore, raggio=12, margine=2)
@@ -3981,11 +4250,11 @@ class App(tk.Tk):
         f = cornice.interno
         testa = self._frame(f)
         testa.pack(fill="x")
-        TitoloCerchi(testa, "RINFORZI", self.f_titolo, 19 if TEMA == "Olografico" else 25).pack(side="left", pady=(2, 0))
+        TitoloCerchi(testa, "RINFORZI", self.f_titolo, 15).pack(side="left", pady=(2, 0))
         Pulsante(testa, "+", self.f_pulsante, 30, comando=self._aggiungi_rinforzo).pack(side="right")
 
         # area scorrevole con la rotella
-        self._tela_rinforzi = tk.Canvas(f, bg=NERO, highlightthickness=0, bd=0, width=190)
+        self._tela_rinforzi = tk.Canvas(f, bg=NERO, highlightthickness=0, bd=0, width=120)
         self._tela_rinforzi.pack(fill="both", expand=True, pady=(6, 0))
         self.lista_rinforzi = self._frame(self._tela_rinforzi)
         self._tela_rinforzi.create_window(0, 0, window=self.lista_rinforzi, anchor="nw")
@@ -4452,6 +4721,14 @@ class App(tk.Tk):
             err.append("cella: almeno 2 mm e più grande della linea infill")
         if not 0 <= p["infill"] <= 100:
             err.append("% infill tra 0 e 100")
+        if p["guida_h"] <= 0 or p["guida_w"] <= 0 or p["guida_d"] < 0:
+            err.append("guide: altezza e larghezza > 0, distanza dal bordo ≥ 0")
+        elif p["guida_d"] - p["gioco"] < 0.5 or p["guida_d"] + p["guida_w"] + p["gioco"] > p["spessore"] - 0.5:
+            err.append("guide: la scanalatura (distanza ± gioco, larghezza + gioco) deve stare dentro lo spessore del muro")
+        if p["guida_h"] + p["gioco"] >= p["spessore"]:
+            err.append("guide: altezza + gioco minore dello spessore del muro")
+        if not 0.05 <= p["gioco"] <= 1.0:
+            err.append("guide: gioco tra 0,1 e 1 mm")
         if p["triangoli"] < 0 or p["triangoli"] >= (min(p["X"], p["Y"], p["Z"]) - 2 * p["spessore"]) / 2:
             err.append("rinforzi angoli: lato tra 0 e metà della dimensione interna più piccola")
         if p["bracci"] < 0:
