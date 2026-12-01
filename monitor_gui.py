@@ -127,7 +127,7 @@ imposta_tema("Olografico")
 # valori tipici: si possono correggere nei campi E, ρ, ν dell'interfaccia.
 MATERIALI = {
     "PETG":    {"stampabile": True,  "E": 2.0,  "rho": 1270, "nu": 0.38},
-    "PA6-CF":  {"stampabile": True,  "E": 4.43, "rho": 1200, "nu": 0.35},
+    "PA6-CF":  {"stampabile": True,  "E": 5.46, "rho": 1200, "nu": 0.35},   # Bambu: modulo a flessione X-Y
     "PC":      {"stampabile": True,  "E": 2.3,  "rho": 1200, "nu": 0.37},
     "Betulla": {"stampabile": False, "E": 9.0,  "rho": 680,  "nu": 0.30},
 }
@@ -2953,6 +2953,7 @@ class App(tk.Tk):
         self.metodo = tk.StringVar(value=METODI[0])
         self.avvisi_crossover = tk.StringVar(value="")
         self._ultimi_modi = None
+        self._modi_vecchi = tk.StringVar(value="")   # "si": parametri cambiati, premere RICALCOLA
         self.volume = tk.StringVar(value="—")
         self.stato = tk.StringVar(value="")
         self.modi = {k: [] for k in list(COLORI_MODI) + list(COLORI_ALTRI)}
@@ -3029,7 +3030,7 @@ class App(tk.Tk):
             self._aggiorna_nome()
         self.colore.trace_add("write", lambda *_: self._controlla_tema())
 
-        self.aggiorna()
+        self.aggiorna(modi=True)          # all'avvio i modi si calcolano una volta
         barra_titolo_scura(self)
 
     # ---------------------------------------------------- mattoncini grafici
@@ -4683,7 +4684,9 @@ class App(tk.Tk):
         self.p_metodo.place(x=6, y=4)
         self.metodo.trace_add("write", lambda *_: self.p_metodo.imposta_testo(f"Metodo: {self.metodo.get()}  ▾"))
         # ricalcolo forzato di modi, spettro e risultati (svuota anche le cache)
-        Pulsante(interno, "↻ RICALCOLA", self.f_piccolo, 0, comando=self._ricalcola).place(
+        # si accende quando i parametri sono cambiati e i modi mostrati sono vecchi
+        Pulsante(interno, "↻ RICALCOLA", self.f_piccolo, 0, comando=self._ricalcola,
+                 variabile=self._modi_vecchi, valore="si").place(
             relx=1.0, x=-6, y=4, anchor="ne")
 
         # tabella dei modi dentro una cornice d'oro con gli angoli decorati
@@ -4765,13 +4768,13 @@ class App(tk.Tk):
         _CACHE_TAGLI.clear()
         if self._aggiornamento_pendente:
             self.after_cancel(self._aggiornamento_pendente)
-        self._aggiorna_sicuro()
+        self._aggiorna_sicuro(modi=True)
 
-    def _aggiorna_sicuro(self):
+    def _aggiorna_sicuro(self, modi=False):
         """aggiorna() senza che un errore blocchi gli aggiornamenti successivi:
         l'errore finisce nella riga di stato in basso e nel log."""
         try:
-            self.aggiorna()
+            self.aggiorna(modi=modi)
         except Exception as errore:          # noqa: BLE001 - qualsiasi errore va mostrato
             self._aggiornamento_pendente = None
             logging.exception("errore nel calcolo")
@@ -4814,7 +4817,9 @@ class App(tk.Tk):
         self._ripristinando = True
         self.applica_configurazione(self._storia[nuovo])
 
-    def aggiorna(self):
+    def aggiorna(self, modi=False):
+        """Ridisegna cassa, volume e avvisi. I modi naturali (il calcolo lento) si
+        rifanno solo con modi=True: all'avvio e col tasto RICALCOLA."""
         self._aggiornamento_pendente = None
         self._registra_storia()
         self._aggiorna_nome()
@@ -4893,6 +4898,18 @@ class App(tk.Tk):
         self.volume.set(f"{vol_l:.2f}")
         self._ultimo_disegno = self._geometria(p, drivers, rinforzi, custom)
 
+        if self.sezione and self.sezione[1] > self._ultimo_disegno["dim"][self.sezione[0]]:
+            self.sezione = None                    # la cassa è diventata più piccola del taglio
+        # firma di tutto ciò che entra nel calcolo dei modi (non vista, colori, ecc.)
+        firma = repr((sorted(p.items()), [(n, sorted(d.items())) for n, d in drivers], rinforzi, custom,
+                      sorted((f, sorted(c.items())) for f, c in self.fori_pannelli.items())))
+        if not modi and self._ultimi_modi is not None:
+            # numeri vecchi: il tasto RICALCOLA si accende finché non lo premi
+            self._modi_vecchi.set("si" if firma != getattr(self, "_firma_modi", None) else "")
+            self._ridisegna_3d()
+            return
+        self._firma_modi = firma
+        self._modi_vecchi.set("")
         # modi naturali: pannelli (sandwich, divisi dai rinforzi), aria interna, porta
         self._ultimi_modi = calcola_modi(p, rinforzi, vol_l, [d for _n, d in drivers], custom,
                                          self.fori_pannelli)
