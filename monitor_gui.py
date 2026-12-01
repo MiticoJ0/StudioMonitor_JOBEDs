@@ -3911,6 +3911,9 @@ class App(tk.Tk):
                                  comando=self._menu_metodo)
         self.p_metodo.place(x=6, y=4)
         self.metodo.trace_add("write", lambda *_: self.p_metodo.imposta_testo(f"Metodo: {self.metodo.get()}  ▾"))
+        # ricalcolo forzato di modi, spettro e risultati (svuota anche le cache)
+        Pulsante(interno, "↻ RICALCOLA", self.f_piccolo, 0, comando=self._ricalcola).place(
+            relx=1.0, x=-6, y=4, anchor="ne")
 
         ris = self._frame(f)
         ris.grid(row=3, column=0, sticky="ew", padx=4, pady=(12, 0))
@@ -3934,7 +3937,7 @@ class App(tk.Tk):
         # aspetta 300 ms dall'ultima modifica, così non ridisegna a ogni tasto
         if self._aggiornamento_pendente:
             self.after_cancel(self._aggiornamento_pendente)
-        self._aggiornamento_pendente = self.after(300, self.aggiorna)
+        self._aggiornamento_pendente = self.after(300, self._aggiorna_sicuro)
 
     def leggi_parametri(self):
         """Legge e controlla i campi. Restituisce (dizionario, lista errori)."""
@@ -3975,6 +3978,25 @@ class App(tk.Tk):
         p["metodo"] = self.metodo.get()
         p["tipo_infill"] = self.tipo_infill.get()
         return p, err
+
+    def _ricalcola(self):
+        """Tasto RICALCOLA: butta via tutto ciò che è in memoria e rifà i conti subito."""
+        _CACHE_FD.clear()
+        _CACHE_TAGLI.clear()
+        if self._aggiornamento_pendente:
+            self.after_cancel(self._aggiornamento_pendente)
+        self._aggiorna_sicuro()
+
+    def _aggiorna_sicuro(self):
+        """aggiorna() senza che un errore blocchi gli aggiornamenti successivi:
+        l'errore finisce nella riga di stato in basso e nel log."""
+        try:
+            self.aggiorna()
+        except Exception as errore:          # noqa: BLE001 - qualsiasi errore va mostrato
+            self._aggiornamento_pendente = None
+            logging.exception("errore nel calcolo")
+            self.etichetta_stato.config(fg=ROSSO_ERR)
+            self.stato.set(f"Errore nel calcolo: {type(errore).__name__}: {errore}")
 
     def aggiorna(self):
         self._aggiornamento_pendente = None
