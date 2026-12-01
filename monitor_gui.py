@@ -3768,8 +3768,9 @@ class App(tk.Tk):
         self._costruisci_crossover(c.interno)
 
         # --- driver: parametri T/S e file FRD / ZMA
-        c = Cornice(corpo, raggio=14, margine=4)
-        c.grid(row=0, column=2, rowspan=3, sticky="nsew")
+        # alto quanto il contenuto: sotto restano liberi gli arabeschi dello sfondo
+        c = Cornice(corpo, raggio=14, margine=4, adatta=True)
+        c.grid(row=0, column=2, rowspan=3, sticky="new")
         TitoloCerchi(c.interno, "DRIVER", self.f_titolo, 18).pack(anchor="w", pady=(0, 6))
         self.anteprime_stl = {}
         for i, nome in enumerate(("Woofer", "Midwoofer", "Tweeter"), start=1):
