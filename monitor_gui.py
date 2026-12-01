@@ -2146,6 +2146,19 @@ def forma_1d(L, m, vincolo, x):
     return f, d1, d2
 
 
+def frazione_corona(xc, yc, r_in, r_out, a, b, nr=16, nt=96):
+    """Frazione dell'area della corona r_in…r_out (centro xc, yc) che cade nel
+    rettangolo 0…a × 0…b. Serve quando un rinforzo passa sotto la flangia di un
+    driver: ogni campo porta solo la sua parte della massa del driver."""
+    r_in = min(r_in, r_out * 0.999)
+    r = r_in + (np.arange(nr) + 0.5) / nr * (r_out - r_in)
+    th = (np.arange(nt) + 0.5) / nt * 2 * np.pi
+    R_, TH = np.meshgrid(r, th)
+    x, y = xc + R_ * np.cos(TH), yc + R_ * np.sin(TH)
+    dentro = (x >= 0) & (x <= a) & (y >= 0) & (y <= b)
+    return float((R_ * dentro).sum() / R_.sum())
+
+
 def fattore_fori(a, b, fori, m, n, nu, vincolo, ms, N=90):
     """Correzione di Rayleigh della frequenza per fori e masse dei driver.
     Con la forma modale w = X(x)·Y(y):
@@ -2387,7 +2400,10 @@ def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None, fori_pannelli=N
             for i, (a0, a) in enumerate(campi_a):
                 for j, (b0, b) in enumerate(campi_b):
                     campo = f" campo {i + 1}·{j + 1}" if multipli else ""
-                    fori_campo = [((u - a0) / 1000, (v - b0) / 1000, r / 1000, rf / 1000, M,
+                    # massa di ogni driver divisa tra i campi in proporzione alla parte
+                    # di flangia che appoggia su ciascuno (un rinforzo può passarci sotto)
+                    fori_campo = [((u - a0) / 1000, (v - b0) / 1000, r / 1000, rf / 1000,
+                                   M * frazione_corona(u - a0, v - b0, r, rf, a * 1000, b * 1000),
                                    [(r0 / 1000, r1 / 1000, kD, km) for r0, r1, kD, km in (extra[0] if extra else ())])
                                   for u, v, r, rf, M, *extra in fori]
                     if p.get("metodo") == "Differenze finite":
