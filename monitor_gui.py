@@ -2754,6 +2754,7 @@ class App(tk.Tk):
         self.materiale = tk.StringVar(value="PETG")
         self.tipo_infill = tk.StringVar(value=TIPI_INFILL[0])
         self.risultati = {k: tk.StringVar(value="—") for k in list(COLORI_MODI) + list(COLORI_ALTRI)}
+        self.risultati_altri = {k: tk.StringVar(value="") for k in list(COLORI_MODI) + list(COLORI_ALTRI)}
         self.vincolo = tk.StringVar(value=VINCOLI[0])
         self.metodo = tk.StringVar(value=METODI[0])
         self.avvisi_crossover = tk.StringVar(value="")
@@ -4366,15 +4367,18 @@ class App(tk.Tk):
         colori = dict(COLORI_MODI, **COLORI_ALTRI)
         for r, gruppo in enumerate(colori, start=1):
             tk.Label(ris, text="◆", bg=NERO, fg=colori[gruppo]).grid(row=r, column=0, sticky="w")
-            self._etichetta(ris, gruppo).grid(row=r, column=1, sticky="w", padx=(6, 24))
+            self._etichetta(ris, gruppo).grid(row=r, column=1, sticky="w", padx=(6, 18))
             self._valore(ris, self.risultati[gruppo]).grid(row=r, column=2, sticky="e")
             self._etichetta(ris, "Hz").grid(row=r, column=3, sticky="w", padx=(6, 0))
+            # i 4 modi successivi del gruppo, più piccoli
+            tk.Label(ris, textvariable=self.risultati_altri[gruppo], bg=NERO, fg=ARGENTO_SC,
+                     font=self.f_numero).grid(row=r, column=4, sticky="w", padx=(14, 0))
         r = len(colori) + 1
         self._etichetta(ris, "Volume interno").grid(row=r, column=1, sticky="w", padx=(6, 24), pady=(6, 0))
         self._valore(ris, self.volume).grid(row=r, column=2, sticky="e", pady=(6, 0))
         self._etichetta(ris, "L").grid(row=r, column=3, sticky="w", padx=(6, 0), pady=(6, 0))
-        tk.Label(ris, textvariable=self.avvisi_crossover, bg=NERO, fg=ARGENTO_SC, font=self.f_mono_p,
-                 justify="left", wraplength=470).grid(row=r + 1, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        tk.Label(ris, text="primi 5 modi per gruppo", bg=NERO, font=self.f_mono_p, fg=ARGENTO_SC).grid(
+            row=0, column=2, columnspan=3, sticky="se", pady=(0, 6))
 
     # ---------------------------------------------------------- aggiornamento
     def _programma_aggiornamento(self):
@@ -4562,7 +4566,15 @@ class App(tk.Tk):
                                          self.fori_pannelli)
         self.modi = {g: [f for f, _d in lista] for g, lista in self._ultimi_modi.items()}
         for gruppo, lista in self._ultimi_modi.items():
-            self.risultati[gruppo].set(f"{lista[0][0]:.0f}" if lista else "—")
+            # primi 5 modi distinti (stesse frequenze di facce o campi uguali contate una volta)
+            distinti = []
+            for f, _d in lista:
+                if not distinti or round(f) != distinti[-1]:
+                    distinti.append(round(f))
+                if len(distinti) == 5:
+                    break
+            self.risultati[gruppo].set(f"{distinti[0]}" if distinti else "—")
+            self.risultati_altri[gruppo].set("  ".join(str(x) for x in distinti[1:]))
         self.avvisi_crossover.set("\n".join(modi_vicini_ai_crossover(self._ultimi_modi, [p["fc1"], p["fc2"]])))
         if self.pannello_scelto:
             self.after_idle(self._disegna_pannello)
