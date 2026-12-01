@@ -4549,7 +4549,7 @@ class App(tk.Tk):
         self.p_config = Pulsante(barra, "senza nome  ▾", self.f_pulsante, 240,
                                  comando=self._menu_configurazioni)
         self.p_config.pack(side="left")
-        for testo, comando in [("NUOVA", self._nuova), ("SALVA", self._salva),
+        for testo, comando in [("NUOVA", self._nuova), ("CARICA…", self._carica_file), ("SALVA", self._salva),
                                ("SALVA COME…", self._salva_come), ("CARTELLA", self._apri_cartella)]:
             Pulsante(barra, testo, self.f_pulsante, 0, comando=comando).pack(side="left", padx=(8, 0))
         # filo dorato sfumato sotto la barra
@@ -4782,6 +4782,35 @@ class App(tk.Tk):
         self.applica_configurazione(dati)
         self._azzera_storia()
         self._segna_salvato(nome)
+
+    def _carica_file(self):
+        """Apre un .json scelto da qualsiasi cartella (es. un backup vecchio).
+        Se sta già nella cartella delle configurazioni è come sceglierlo dal menu;
+        se viene da fuori prende il suo nome e resta 'da salvare' (asterisco):
+        con SALVA finisce nella cartella delle configurazioni."""
+        percorso = filedialog.askopenfilename(
+            title="Carica configurazione", initialdir=str(cartella_configurazioni()),
+            filetypes=[("Configurazione", "*.json"), ("Tutti i file", "*.*")])
+        if not percorso:
+            return
+        percorso = Path(percorso)
+        if percorso.parent.resolve() == cartella_configurazioni().resolve():
+            self._carica(percorso.stem)
+            return
+        if not self._ok_perdere_modifiche():
+            return
+        try:
+            dati = json.loads(percorso.read_text(encoding="utf-8"))
+            if not isinstance(dati, dict) or "parametri" not in dati:
+                raise ValueError("non è una configurazione di Monitor FDM")
+        except (OSError, ValueError) as errore:
+            Dialogo(self, "Errore", f"Impossibile leggere '{percorso.name}':\n{errore}")
+            return
+        self.applica_configurazione(dati)
+        self._azzera_storia()
+        self.nome_config = percorso.stem
+        self._istantanea = {}                       # da salvare nella cartella delle configurazioni
+        self._aggiorna_nome()
 
     def _nuova(self):
         if not self._ok_perdere_modifiche():
