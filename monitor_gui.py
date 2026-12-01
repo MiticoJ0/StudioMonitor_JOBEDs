@@ -328,6 +328,105 @@ def ornamenti_angoli(img, raggio, ss=4):
     img.paste(big.resize((w, h), Image.LANCZOS))
 
 
+def pil_esagono(w, h, strati, riempimento, ss=4):
+    """Pulsante esagonale allungato (punte a destra e a sinistra) con i bordi a
+    strati come le cornici, un secondo filo esterno e un rombo su ogni punta."""
+    W, H = w * ss, h * ss
+    img = Image.new("RGB", (W, H), NERO)
+    d = ImageDraw.Draw(img)
+    m = 12 * ss                                       # spazio per i rombi sulle punte
+    oro, chiaro = "#c9ad6e", "#f1dea6"
+
+    def esagono(i):
+        i *= ss
+        p = (H / 2) * 0.75
+        return [(m + p + i * 0.4, i), (W - m - p - i * 0.4, i), (W - m - i, H / 2),
+                (W - m - p - i * 0.4, H - 1 - i), (m + p + i * 0.4, H - 1 - i), (m + i, H / 2)]
+    # filo esterno sottile, staccato di poco
+    p = (H / 2) * 0.75
+    est = [(m + p - 4 * ss, 0), (W - m - p + 4 * ss, 0), (W - m + 4 * ss, H / 2),
+           (W - m - p + 4 * ss, H - 1), (m + p - 4 * ss, H - 1), (m - 4 * ss, H / 2)]
+    d.line(est + [est[0]], fill=oro, width=ss, joint="curve")
+    for i, colore in enumerate(list(strati) + [riempimento]):
+        d.polygon(esagono(i + 2), fill=colore)
+    for x in (m / 2 - 2 * ss, W - m / 2 + 2 * ss):     # rombi sulle punte
+        e = 3 * ss
+        d.polygon([(x, H / 2 - e), (x + e, H / 2), (x, H / 2 + e), (x - e, H / 2)], fill=chiaro)
+    return img.resize((w, h), Image.LANCZOS)
+
+
+_CACHE_FILIGRANA = {}
+
+
+def immagine_filigrana(W, H):
+    """Arabeschi dorati dello sfondo (tema Olografico): lunghe curve a S che si
+    avvolgono in spirali, molto tenui sul blu notte. Sempre uguali (seme fisso)."""
+    if (W, H) in _CACHE_FILIGRANA:
+        return _CACHE_FILIGRANA[(W, H)]
+    ss = 2
+    img = Image.new("RGB", (W * ss, H * ss), NERO)
+    d = ImageDraw.Draw(img)
+    rng = np.random.default_rng(11)
+    colori = ["#3b3424", "#54482d", "#6b5a36"]
+    for k in range(9):
+        # curva principale: parte da un bordo e ondeggia attraverso la finestra
+        x0, y0 = rng.random() * W, rng.random() * H
+        ang = rng.random() * 2 * np.pi
+        lun = (0.5 + rng.random()) * max(W, H)
+        t = np.linspace(0, 1, 260)
+        curv = (rng.random() - 0.5) * 6
+        th = ang + curv * np.sin(np.pi * t) + 1.2 * np.sin(3 * np.pi * t + rng.random() * 6)
+        x = x0 + np.cumsum(np.cos(th)) * lun / len(t)
+        y = y0 + np.cumsum(np.sin(th)) * lun / len(t)
+        colore = colori[k % len(colori)]
+        d.line(list(zip(x * ss, y * ss)), fill=colore, width=int(1.5 * ss), joint="curve")
+        # riccioli a spirale lungo la curva
+        for j in rng.choice(len(t), 3, replace=False):
+            r0 = 10 + rng.random() * 26
+            verso = rng.choice([-1, 1])
+            a = np.linspace(0, 3.2 * np.pi, 120)
+            r = r0 * np.exp(-0.22 * a)
+            sx = x[j] + r * np.cos(th[j] + verso * a + np.pi / 2) - r0 * np.cos(th[j] + np.pi / 2)
+            sy = y[j] + r * np.sin(th[j] + verso * a + np.pi / 2) - r0 * np.sin(th[j] + np.pi / 2)
+            d.line(list(zip(sx * ss, sy * ss)), fill=colore, width=ss, joint="curve")
+    img = img.resize((W, H), Image.LANCZOS)
+    _CACHE_FILIGRANA.clear()
+    _CACHE_FILIGRANA[(W, H)] = img
+    return img
+
+
+def sfondo_filigrana(frame, radice):
+    """Mette gli arabeschi dietro a un contenitore: un'etichetta con la parte di
+    filigrana che cade nella sua posizione, abbassata sotto tutti gli altri widget.
+    Si vede negli spazi tra i riquadri, come se la filigrana fosse una sola."""
+    etichetta = tk.Label(frame, bd=0, bg=NERO, highlightthickness=0)
+    etichetta.place(x=0, y=0, relwidth=1, relheight=1)
+    etichetta.lower()
+    stato = {"attesa": None, "img": None}
+
+    def aggiorna():
+        stato["attesa"] = None
+        if not etichetta.winfo_exists():
+            return
+        w, h = frame.winfo_width(), frame.winfo_height()
+        W, H = radice.winfo_width(), radice.winfo_height()
+        if w < 2 or h < 2 or W < 2 or H < 2:
+            return
+        x = frame.winfo_rootx() - radice.winfo_rootx()
+        y = frame.winfo_rooty() - radice.winfo_rooty()
+        tutta = immagine_filigrana(W, H)
+        stato["img"] = ImageTk.PhotoImage(tutta.crop((x, y, x + w, y + h)))
+        etichetta.configure(image=stato["img"])
+
+    def programma(_e=None):
+        if stato["attesa"]:
+            frame.after_cancel(stato["attesa"])
+        stato["attesa"] = frame.after(120, aggiorna)
+    frame.bind("<Configure>", programma, add="+")
+    radice.bind("<Configure>", programma, add="+")
+    return etichetta
+
+
 def immagine_arrotondata(w, h, raggio, strati, riempimento, sfondo=None):
     return ImageTk.PhotoImage(pil_arrotondata(w, h, raggio, strati, riempimento, sfondo))
 
@@ -621,12 +720,14 @@ class Pulsante(tk.Canvas):
     esclusivo (come un radiobutton); con 'comando' è un pulsante normale."""
 
     def __init__(self, genitore, testo, font, larghezza_min=0, variabile=None, valore=None,
-                 comando=None, stato="normal", raggio=8):
+                 comando=None, stato="normal", raggio=8, forma="pillola"):
         super().__init__(genitore, bg=NERO, highlightthickness=0, bd=0, cursor="hand2")
         misura = tkfont.Font(root=genitore, font=font)
         self.larghezza_min = larghezza_min
-        self.w = max(larghezza_min, misura.measure(testo) + 30)
-        self.h = misura.metrics("linespace") + 14
+        # forma "esagono" (solo nel tema Olografico): pulsante importante con punte decorate
+        self.esagono = forma == "esagono" and TEMA == "Olografico"
+        self.w = max(larghezza_min, misura.measure(testo) + (74 if self.esagono else 30))
+        self.h = misura.metrics("linespace") + (18 if self.esagono else 14)
         self.configure(width=self.w, height=self.h)
         self.testo, self.font, self.raggio = testo, font, raggio
         self.variabile, self.valore, self.comando = variabile, valore, comando
@@ -681,7 +782,10 @@ class Pulsante(tk.Canvas):
         else:
             strati, fondo, testo = [T("#3a2e12"), ORO_MEDIO], NERO, ORO
         raggio = self.h // 2 - 1 if TEMA == "Olografico" else self.raggio      # a pillola
-        self._img = immagine_arrotondata(self.w, self.h, raggio, strati, fondo)
+        if self.esagono:
+            self._img = ImageTk.PhotoImage(pil_esagono(self.w, self.h, strati, fondo))
+        else:
+            self._img = immagine_arrotondata(self.w, self.h, raggio, strati, fondo)
         self.delete("all")
         self.create_image(0, 0, image=self._img, anchor="nw")
         self.create_text(self.w / 2, self.h / 2, text=self.testo, font=self.font, fill=testo)
@@ -2326,7 +2430,18 @@ class App(tk.Tk):
 
     # ---------------------------------------------------- mattoncini grafici
     def _frame(self, genitore, **kw):
-        return tk.Frame(genitore, bg=NERO, **kw)
+        f = tk.Frame(genitore, bg=NERO, **kw)
+        if TEMA == "Olografico":
+            # arabeschi dietro ai contenitori fuori dai riquadri (dentro restano lisci)
+            w, dentro = genitore, False
+            while w is not None:
+                if isinstance(w, (Cornice, tk.Canvas)):
+                    dentro = True
+                    break
+                w = w.master
+            if not dentro:
+                sfondo_filigrana(f, self)
+        return f
 
     def _etichetta(self, genitore, testo, **kw):
         kw.setdefault("font", self.f_etichetta)
@@ -2369,8 +2484,11 @@ class App(tk.Tk):
         self.etichetta_stato = tk.Label(basso, textvariable=self.stato, bg=NERO, fg=ROSSO_ERR,
                                         font=self.f_numero, wraplength=850, justify="left")
         self.etichetta_stato.pack(side="left")
-        Pulsante(basso, "ESPORTA STL", self.f_pulsante, stato="disabled").pack(side="right")
-        Pulsante(basso, "ESPORTA MODI", self.f_pulsante, comando=self._esporta_modi).pack(side="right", padx=8)
+        Pulsante(basso, "ESPORTA STL", self.f_pulsante, stato="disabled", forma="esagono").pack(side="right")
+        Pulsante(basso, "ESPORTA MODI", self.f_pulsante, comando=self._esporta_modi,
+                 forma="esagono").pack(side="right", padx=8)
+        if TEMA == "Olografico":                    # arabeschi dorati negli spazi tra i riquadri
+            sfondo_filigrana(self, self)            # gli altri contenitori la mettono in _frame
 
     # ------------------------------------------------ barra configurazioni
     def _barra_superiore(self):
