@@ -423,7 +423,8 @@ def sfondo_filigrana(frame, radice):
             frame.after_cancel(stato["attesa"])
         stato["attesa"] = frame.after(120, aggiorna)
     frame.bind("<Configure>", programma, add="+")
-    radice.bind("<Configure>", programma, add="+")
+    # sulla finestra principale il binding vale per tutti i widget: solo i suoi eventi
+    radice.bind("<Configure>", lambda e: programma() if e.widget is radice else None, add="+")
     return etichetta
 
 
@@ -2420,9 +2421,8 @@ class App(tk.Tk):
         if ripristino:                             # riaperta dopo un cambio di tema
             self.applica_configurazione(ripristino["config"])
             self.nome_config, self._istantanea = ripristino["nome"], ripristino["istantanea"]
-            self.geometry(ripristino["geometria"])
-            if ripristino.get("zoomed"):
-                self.after(0, lambda: self.state("zoomed"))
+            if not ripristino.get("zoomed"):
+                self.geometry(ripristino["geometria"])
             self._aggiorna_nome()
         self.colore.trace_add("write", lambda *_: self._controlla_tema())
         self.aggiorna()
@@ -2706,7 +2706,25 @@ class App(tk.Tk):
         self.after_idle(self._esegui_riavvio)
 
     def _esegui_riavvio(self):
+        """Riapre il programma in un processo nuovo con il tema scelto e lo stato
+        attuale (una seconda finestra Tk nello stesso processo su Windows perde la
+        scala dello schermo e sballa il layout)."""
         self._riavvio["config"] = self.configurazione()
+        file_stato = cartella_configurazioni().parent / "riavvio.json"
+        try:
+            file_stato.write_text(json.dumps(self._riavvio), encoding="utf-8")
+            if getattr(sys, "frozen", False):          # .exe di PyInstaller
+                comando = [sys.executable, "--ripristino", str(file_stato)]
+            else:
+                comando = [sys.executable, os.path.abspath(__file__), "--ripristino", str(file_stato)]
+            ambiente = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
+            ambiente.pop("_MEIPASS2", None)
+            subprocess.Popen(comando, env=ambiente, close_fds=True)
+        except OSError as errore:
+            self._riavvio = None
+            Dialogo(self, "Tema", f"Non riesco a riaprire il programma:\n{errore}\n"
+                                  "Chiudilo e riaprilo a mano per vedere il nuovo tema.")
+            return
         for attesa in self.tk.call("after", "info"):       # niente aggiornamenti in sospeso
             try:
                 self.after_cancel(attesa)
@@ -4112,17 +4130,22 @@ class App(tk.Tk):
 
 
 def main():
-    """Apre la finestra; se l'utente cambia tema la riapre con lo stato di prima."""
-    colore = leggi_impostazioni().get("colore", "Bianco")
-    imposta_tema("Olografico" if colore == "Olografico" else "Orokin")
+    """Apre la finestra. Con --ripristino <file> riparte dallo stato salvato al
+    cambio di tema (vedi App._esegui_riavvio)."""
     ripristino = None
-    while True:
-        app = App(ripristino)
-        app.mainloop()
-        if not app._riavvio:
-            break
-        ripristino = app._riavvio
+    if "--ripristino" in sys.argv[1:-1]:
+        percorso = Path(sys.argv[sys.argv.index("--ripristino") + 1])
+        try:
+            ripristino = json.loads(percorso.read_text(encoding="utf-8"))
+            percorso.unlink()
+        except (OSError, ValueError):
+            ripristino = None
+    if ripristino:
         imposta_tema(ripristino["tema"])
+    else:
+        colore = leggi_impostazioni().get("colore", "Bianco")
+        imposta_tema("Olografico" if colore == "Olografico" else "Orokin")
+    App(ripristino).mainloop()
 
 
 if __name__ == "__main__":
