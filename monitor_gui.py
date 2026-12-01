@@ -63,14 +63,58 @@ FONT_TITOLI = ["Cinzel", "Trajan Pro", "Palatino Linotype", "Book Antiqua", "Geo
 FONT_TESTO = ["Courier New", "Nimbus Mono PS", "Liberation Mono", "DejaVu Sans Mono"]   # scritte in minuscolo, macchina da scrivere
 FONT_NUMERI = ["Segoe UI", "Bahnschrift", "Fira Sans", "DejaVu Sans"]
 
-matplotlib.rcParams.update({
-    "font.family": "serif",
-    "font.serif": FONT_TITOLI,
-    "text.color": ORO,
-    "axes.labelcolor": ORO,
-    "xtick.color": ARGENTO_SC,
-    "ytick.color": ARGENTO_SC,
-})
+TESTO_SEL = ORO_CHIARO       # scritta sui pulsanti selezionati
+FONT_SANS = ["Segoe UI", "Bahnschrift", "Fira Sans", "DejaVu Sans"]
+
+# Due temi per tutta l'interfaccia. "Orokin": nero e oro (quello di sempre).
+# "Olografico": blu notte, cassa di vetro luminosa, scritte chiare senza grazie,
+# fili d'oro con angoli decorati. Il tema si sceglie con la scritta in basso a
+# sinistra della vista 3D (Bianco → Nero → Olografico) e l'app si ridisegna.
+TEMI = {
+    "Orokin": dict(NERO=NERO, NERO_CAMPO=NERO_CAMPO, ORO=ORO, ORO_CHIARO=ORO_CHIARO, ORO_MEDIO=ORO_MEDIO,
+                   ORO_SCURO=ORO_SCURO, ORO_FONDO=ORO_FONDO, ARGENTO=ARGENTO, ARGENTO_SC=ARGENTO_SC,
+                   GRIGIO_DIS=GRIGIO_DIS, SFUMATURA_BORDO=SFUMATURA_BORDO, TESTO_SEL=ORO_CHIARO),
+    "Olografico": dict(NERO="#070b10", NERO_CAMPO="#0f1d2b", ORO="#e3dfd3", ORO_CHIARO="#ffffff",
+                       ORO_MEDIO="#c2a466", ORO_SCURO="#2f4050", ORO_FONDO="#eadfc2",
+                       ARGENTO="#f4f7fa", ARGENTO_SC="#8fa0b0", GRIGIO_DIS="#3b4856",
+                       SFUMATURA_BORDO=["#070b10", "#14191c", "#3d3524", "#8f7848", "#d9bf80",
+                                        "#8f7848", "#2c271c"],
+                       TESTO_SEL="#15120c"),
+}
+# colori scritti direttamente nei widget (tema Orokin) e il loro corrispondente olografico
+MAPPA_OLOGRAFICO = {
+    "#1a160b": "#0f1924", "#2e2817": "#1e2a36", "#7d6528": "#8a7446", "#2a2210": "#24323f",
+    "#3a2e12": "#2e3d4b", "#151109": "#13212e", "#a8873a": "#b89a5e", "#5e4b1e": "#5d6e80",
+    "#1d180c": "#0f1c29", "#3a3220": "#26323e", "#15120b": "#0b1622", "#14110a": "#0b1622",
+    "#5c4a1a": "#8a7446", "#2b2418": "#16222f", "#3d2f0c": "#10202e", "#2a2418": "#14202b",
+    "#1c1f22": "#11181f", "#f4f1e8": "#eaf6ff", "#ffffff": "#eaf6ff",
+}
+TEMA = "Orokin"
+
+
+def T(colore):
+    """Colore del tema attivo per un colore scritto in chiaro nel codice."""
+    return MAPPA_OLOGRAFICO.get(colore, colore) if TEMA == "Olografico" else colore
+
+
+def imposta_tema(nome):
+    """Cambia i colori globali dell'interfaccia (prima di costruire la finestra)."""
+    global TEMA
+    TEMA = nome if nome in TEMI else "Orokin"
+    globals().update(TEMI[TEMA])
+    sans = TEMA == "Olografico"
+    matplotlib.rcParams.update({
+        "font.family": "sans-serif" if sans else "serif",
+        "font.serif": FONT_TITOLI,
+        "font.sans-serif": FONT_SANS,
+        "text.color": globals()["ORO"],
+        "axes.labelcolor": globals()["ORO"],
+        "xtick.color": globals()["ARGENTO_SC"],
+        "ytick.color": globals()["ARGENTO_SC"],
+    })
+
+
+imposta_tema("Orokin")
 
 
 # ----------------------------------------------------------------------------
@@ -174,6 +218,26 @@ def cartella_configurazioni():
     return cartella
 
 
+def file_impostazioni():
+    return cartella_configurazioni().parent / "impostazioni.json"
+
+
+def leggi_impostazioni():
+    try:
+        return json.loads(file_impostazioni().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def scrivi_impostazioni(**valori):
+    dati = leggi_impostazioni()
+    dati.update(valori)
+    try:
+        file_impostazioni().write_text(json.dumps(dati, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def leggi_numero(testo):
     """Converte il testo di un campo in float (accetta anche la virgola)."""
     return float(testo.strip().replace(",", "."))
@@ -220,11 +284,11 @@ def barra_titolo_scura(finestra):
 # (Pillow, già installato con matplotlib), disegnate 4 volte più grandi e poi
 # rimpicciolite, così le curve risultano morbide (antialiasing).
 # ----------------------------------------------------------------------------
-def pil_arrotondata(w, h, raggio, strati, riempimento, sfondo=NERO, ss=4):
+def pil_arrotondata(w, h, raggio, strati, riempimento, sfondo=None, ss=4):
     """Rettangolo arrotondato w*h (immagine Pillow): 'strati' sono i colori del
     bordo dall'esterno verso l'interno (1 px ciascuno), 'riempimento' l'interno."""
     w, h = max(int(w), 2), max(int(h), 2)
-    img = Image.new("RGB", (w * ss, h * ss), sfondo)
+    img = Image.new("RGB", (w * ss, h * ss), sfondo or NERO)
     d = ImageDraw.Draw(img)
     for i, colore in enumerate(list(strati) + [riempimento]):
         x0, y0, x1, y1 = i * ss, i * ss, (w - i) * ss - 1, (h - i) * ss - 1
@@ -235,14 +299,44 @@ def pil_arrotondata(w, h, raggio, strati, riempimento, sfondo=NERO, ss=4):
     return img.resize((w, h), Image.LANCZOS)
 
 
-def immagine_arrotondata(w, h, raggio, strati, riempimento, sfondo=NERO):
+def ornamenti_angoli(img, raggio, ss=4):
+    """Angoli decorati (tema Olografico): un arco d'oro più spesso sulla curva
+    dell'angolo che prosegue un po' lungo i lati, con due trattini interni."""
+    w, h = img.size
+    big = img.resize((w * ss, h * ss), Image.LANCZOS)
+    d = ImageDraw.Draw(big)
+    oro, chiaro = "#c9ad6e", "#f1dea6"
+    m = 2 * ss                                     # dentro il filo della cornice
+    r = (raggio + 2) * ss
+    L = (raggio + 16) * ss                          # quanto prosegue lungo i lati
+    s = 3 * ss                                      # spessore
+    W, H = w * ss - 1, h * ss - 1
+    for (cx, cy, sx, sy, a0) in ((m, m, 1, 1, 180), (W - m, m, -1, 1, 270),
+                                 (W - m, H - m, -1, -1, 0), (m, H - m, 1, -1, 90)):
+        box = [min(cx, cx + sx * 2 * r), min(cy, cy + sy * 2 * r), max(cx, cx + sx * 2 * r), max(cy, cy + sy * 2 * r)]
+        d.arc(box, a0, a0 + 90, fill=chiaro, width=s)
+        d.line([(cx, cy + sy * r), (cx, cy + sy * L)], fill=oro, width=s)
+        d.line([(cx + sx * r, cy), (cx + sx * L, cy)], fill=oro, width=s)
+        # due trattini paralleli ai lati, poco dentro
+        k = 7 * ss
+        d.line([(cx + sx * k, cy + sy * (r + 2 * ss)), (cx + sx * k, cy + sy * (L - 4 * ss))], fill=oro, width=ss)
+        d.line([(cx + sx * (r + 2 * ss), cy + sy * k), (cx + sx * (L - 4 * ss), cy + sy * k)], fill=oro, width=ss)
+        # rombo sulla diagonale dell'angolo
+        q = cx + sx * 9 * ss, cy + sy * 9 * ss
+        e = 2 * ss
+        d.polygon([(q[0], q[1] - e), (q[0] + e, q[1]), (q[0], q[1] + e), (q[0] - e, q[1])], fill=chiaro)
+    img.paste(big.resize((w, h), Image.LANCZOS))
+
+
+def immagine_arrotondata(w, h, raggio, strati, riempimento, sfondo=None):
     return ImageTk.PhotoImage(pil_arrotondata(w, h, raggio, strati, riempimento, sfondo))
 
 
 _CACHE_CERCHI = {}
 
 
-def immagine_cerchio(diametro, colore, sfondo=NERO, ss=4):
+def immagine_cerchio(diametro, colore, sfondo=None, ss=4):
+    sfondo = sfondo or NERO
     """Pallino pieno antialiasato (PhotoImage), con un filo più chiaro sul bordo."""
     chiave = (diametro, colore, sfondo)
     if chiave not in _CACHE_CERCHI:
@@ -259,6 +353,7 @@ def immagine_cerchio(diametro, colore, sfondo=NERO, ss=4):
 # che hanno i glifi veri, poi un sans grassetto per disegnarli a mano se mancano
 FONT_CERCHIATI = ["seguisym.ttf", "NotoSansCJK-Bold.ttc", "NotoSansSymbols2-Regular.ttf", "FreeSerif.ttf"]
 FONT_SANS_GRASSETTO = ["seguibl.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"]
+FONT_SANS_NORMALE = ["segoeui.ttf", "arial.ttf", "DejaVuSans.ttf"]
 _CACHE_FONT_PIL = {}
 
 
@@ -292,12 +387,14 @@ class TitoloCerchi(tk.Canvas):
     disegnato in un'unica immagine ai pixel reali dello schermo (scala di Windows
     inclusa), con ogni lettera centrata sul suo pallino. '\n' va a capo."""
 
-    def __init__(self, genitore, testo, _font=None, diametro=22, colore=ORO):
+    def __init__(self, genitore, testo, _font=None, diametro=22, colore=None):
+        colore = colore or ORO
         super().__init__(genitore, bg=NERO, highlightthickness=0, bd=0)
         scala = max(1.0, float(self.tk.call("tk", "scaling")) / (96 / 72))
         D = int(round(diametro * scala))
         passo, spazio, interlinea = D + max(2, round(2 * scala)), int(D * 0.5), D + round(4 * scala)
         sans = font_pil(FONT_SANS_GRASSETTO, int(D * 0.74)) or ImageFont.load_default()
+        sottile = font_pil(FONT_SANS_NORMALE, int(D * 0.62)) or sans
         simboli = None
         prova = font_pil(FONT_CERCHIATI, 100, "\U0001F15C")
         if prova is not None:                            # dimensione per cui il pallino è alto D
@@ -325,7 +422,13 @@ class TitoloCerchi(tk.Canvas):
         for i, riga in enumerate(righe):
             x, cy = 0, i * interlinea + D / 2
             for ch in riga:
-                if "A" <= ch.upper() <= "Z":
+                if "A" <= ch.upper() <= "Z" and TEMA == "Olografico":
+                    # cerchio solo contorno e lettera chiara (come Ⓐ)
+                    cx = x + D / 2
+                    sp = max(1, round(D / 13))
+                    dis.ellipse([x, cy - D / 2, x + D - 1, cy + D / 2 - 1], outline=colore, width=sp)
+                    centra(sottile, ch.upper(), cx, cy, colore)
+                elif "A" <= ch.upper() <= "Z":
                     cx = x + D / 2
                     if simboli is not None:
                         centra(simboli, chr(0x1F150 + ord(ch.upper()) - 65), cx, cy, colore)
@@ -385,7 +488,10 @@ class Cornice(tk.Canvas):
         w, h = self.winfo_width(), self.winfo_height()
         if w < 4 or h < 4:
             return
-        self._img = immagine_arrotondata(w, h, self.raggio, self.strati, NERO)
+        img = pil_arrotondata(w, h, self.raggio, self.strati, NERO)
+        if TEMA == "Olografico":
+            ornamenti_angoli(img, self.raggio)
+        self._img = ImageTk.PhotoImage(img)
         self.delete("bordo")
         self.create_image(0, 0, image=self._img, anchor="nw", tags="bordo")
 
@@ -422,11 +528,11 @@ class Campo(tk.Canvas):
 
     def _ridisegna(self):
         if not self.attivo:
-            strati = ["#1a160b", "#2e2817"]
+            strati = [T("#1a160b"), T("#2e2817")]
         elif self.fuoco:
-            strati = ["#7d6528", ORO_CHIARO]
+            strati = [T("#7d6528"), ORO_CHIARO]
         else:
-            strati = ["#2a2210", "#7d6528"]
+            strati = [T("#2a2210"), T("#7d6528")]
         self._img = immagine_arrotondata(self.w, self.h, self.raggio, strati, NERO_CAMPO)
         self.delete("bordo")
         self.create_image(0, 0, image=self._img, anchor="nw", tags="bordo")
@@ -456,11 +562,11 @@ class Linguetta(tk.Canvas):
 
     def _ridisegna(self):
         if self.selezionata:
-            strati, fondo, testo = ["#7d6528", ORO_CHIARO, "#a8873a"], ORO_FONDO, ORO_CHIARO
+            strati, fondo, testo = [T("#7d6528"), ORO_CHIARO, T("#a8873a")], ORO_FONDO, TESTO_SEL
         elif self.sopra:
-            strati, fondo, testo = ["#3a2e12", ORO], "#151109", ORO_CHIARO
+            strati, fondo, testo = [T("#3a2e12"), ORO], T("#151109"), ORO_CHIARO
         else:
-            strati, fondo, testo = ["#2a2210", ORO_SCURO], NERO, ORO_MEDIO
+            strati, fondo, testo = [T("#2a2210"), ORO_SCURO], NERO, ORO_MEDIO
         self._img = immagine_linguetta(self.w, self.h, self.raggio, strati, fondo)
         self.delete("all")
         self.create_image(0, 0, image=self._img, anchor="nw")
@@ -499,13 +605,13 @@ class Spunta(tk.Canvas):
         if not self.winfo_exists():
             return
         attiva = self.var.get() == "1"
-        strati = ["#5e4b1e", ORO_CHIARO if (attiva or self.sopra) else ORO_MEDIO]
+        strati = [T("#5e4b1e"), ORO_CHIARO if (attiva or self.sopra) else ORO_MEDIO]
         self._img = immagine_arrotondata(self.lato, self.lato, 4, strati, ORO_FONDO if attiva else NERO)
         self.delete("all")
         y = self.h / 2
         self.create_image(0, y - self.lato / 2, image=self._img, anchor="nw")
         if attiva:
-            self.create_text(self.lato / 2, y, text="✓", fill=ORO_CHIARO, font=(self.font[0], 10, "bold"))
+            self.create_text(self.lato / 2, y, text="✓", fill=TESTO_SEL, font=(self.font[0], 10, "bold"))
         self.create_text(self.lato + 8, y, text=self.testo, anchor="w", font=self.font,
                          fill=ORO_CHIARO if self.sopra else ORO)
 
@@ -567,14 +673,15 @@ class Pulsante(tk.Canvas):
     def _ridisegna(self):
         selezionato = self.variabile is not None and self.variabile.get() == self.valore
         if self.stato != "normal":
-            strati, fondo, testo = ["#1a160b", "#3a3220"], NERO, GRIGIO_DIS
+            strati, fondo, testo = [T("#1a160b"), T("#3a3220")], NERO, GRIGIO_DIS
         elif selezionato:
-            strati, fondo, testo = ["#5e4b1e", ORO_CHIARO, "#a8873a"], ORO_FONDO, ORO_CHIARO
+            strati, fondo, testo = [T("#5e4b1e"), ORO_CHIARO, T("#a8873a")], ORO_FONDO, TESTO_SEL
         elif self.sopra:
-            strati, fondo, testo = ["#5e4b1e", ORO], "#151109", ORO_CHIARO
+            strati, fondo, testo = [T("#5e4b1e"), ORO], T("#151109"), ORO_CHIARO
         else:
-            strati, fondo, testo = ["#3a2e12", ORO_MEDIO], NERO, ORO
-        self._img = immagine_arrotondata(self.w, self.h, self.raggio, strati, fondo)
+            strati, fondo, testo = [T("#3a2e12"), ORO_MEDIO], NERO, ORO
+        raggio = self.h // 2 - 1 if TEMA == "Olografico" else self.raggio      # a pillola
+        self._img = immagine_arrotondata(self.w, self.h, raggio, strati, fondo)
         self.delete("all")
         self.create_image(0, 0, image=self._img, anchor="nw")
         self.create_text(self.w / 2, self.h / 2, text=self.testo, font=self.font, fill=testo)
@@ -669,7 +776,7 @@ class CuboVista(tk.Canvas):
             t2 = np.cross(n, t1)
             angoli = [n + s1 * t1 + s2 * t2 for s1, s2 in [(-1, -1), (1, -1), (1, 1), (-1, 1)]]
             punti = [c for p in angoli for c in schermo(p)]
-            self.create_polygon(punti, fill="#1d180c", outline=ORO, width=1,
+            self.create_polygon(punti, fill=T("#1d180c"), outline=ORO, width=1,
                                 tags=(nome, "p_" + nome))
             if vis > 0.35:
                 x, y = schermo(n)
@@ -687,7 +794,7 @@ class CuboVista(tk.Canvas):
         self.configure(cursor="hand2")
 
     def _evidenzia(self, nome, acceso):
-        self.itemconfigure("p_" + nome, fill="#3a2e12" if acceso else "#1d180c")
+        self.itemconfigure("p_" + nome, fill=T("#3a2e12") if acceso else T("#1d180c"))
         self.itemconfigure("t_" + nome, fill=ORO_CHIARO if acceso else ORO)
 
 
@@ -755,7 +862,7 @@ class SlideVerticale(tk.Canvas):
                 pieno = i < v - self.minimo
                 self.create_rectangle(x0, yb - passo_y + 1.5, x1, yb - 1.5, width=1,
                                       outline=ORO_CHIARO if pieno else ORO_SCURO,
-                                      fill="#f4f1e8" if pieno else NERO_CAMPO)
+                                      fill=T("#f4f1e8") if pieno else NERO_CAMPO)
         else:
             frazione = (v - self.minimo) / (self.massimo - self.minimo)
             yv = y1 - frazione * (y1 - y0)
@@ -804,6 +911,9 @@ PALETTE = {
     "Bianco": {"esterno": (0.94, 0.91, 0.85), "interno": (0.86, 0.82, 0.74), "camera": (0.85, 0.78, 0.62),
                "rinforzo": (0.90, 0.85, 0.72), "pieno": (0.95, 0.92, 0.84), "infill": (0.78, 0.71, 0.55),
                "vuoto": (0.16, 0.13, 0.08)},
+    "Olografico": {"esterno": (0.36, 0.72, 0.95), "interno": (0.22, 0.50, 0.75), "camera": (0.80, 0.66, 0.38),
+                   "rinforzo": (0.40, 0.70, 0.92), "pieno": (0.80, 0.92, 0.99), "infill": (0.42, 0.64, 0.82),
+                   "vuoto": (0.04, 0.07, 0.11), "alpha": 0.20, "bordo": (0.62, 0.90, 1.0)},
     "Nero":   {"esterno": (0.30, 0.30, 0.31), "interno": (0.22, 0.22, 0.23), "camera": (0.36, 0.34, 0.31),
                "rinforzo": (0.34, 0.34, 0.35), "pieno": (0.34, 0.34, 0.35), "infill": (0.52, 0.51, 0.48),
                "vuoto": (0.06, 0.06, 0.06)},
@@ -1405,7 +1515,7 @@ def disegna_driver(ax, X, Y, Z, d, numero, cam, stile=None, sezione=None):
     if np.dot(NORMALI[f], cam) <= 1e-3:       # faccia non visibile (o vista di taglio)
         return None
     sp = d["sp"]
-    colore_flangia = {"hover": "#7d6528", "sel": ORO}.get(stile, "#2a2210")
+    colore_flangia = {"hover": T("#7d6528"), "sel": ORO}.get(stile, T("#2a2210"))
     piani = [sezione] if sezione else []
 
     def disco(r, off, fc, ec, lw, z):
@@ -1428,12 +1538,12 @@ def disegna_driver(ax, X, Y, Z, d, numero, cam, stile=None, sezione=None):
         anello(R_fl, 0, ORO_SCURO, 0.8, 20)                  # base della flangia
     disco(R_fl, sp, colore_flangia, ORO, 1.3, 21)             # flangia
     if d["tipo"] == "Tweeter":
-        disco(R_foro * 0.9, sp + 0.1, "#15120b", ORO_MEDIO, 0.9, 22)
-        disco(R_foro * 0.5, sp + 0.2, "#c9a54e", ORO_CHIARO, 0.9, 23)   # cupola
+        disco(R_foro * 0.9, sp + 0.1, T("#15120b"), ORO_MEDIO, 0.9, 22)
+        disco(R_foro * 0.5, sp + 0.2, T("#c9a54e"), ORO_CHIARO, 0.9, 23)   # cupola
     else:
-        disco(R_foro * 0.92, sp + 0.1, "#14110a", ORO_MEDIO, 0.9, 22)    # cono
-        anello(R_foro * 0.68, sp + 0.15, "#5c4a1a", 0.8, 23)
-        disco(R_foro * 0.26, sp + 0.2, "#2b2418", ORO, 0.9, 24)         # parapolvere
+        disco(R_foro * 0.92, sp + 0.1, T("#14110a"), ORO_MEDIO, 0.9, 22)    # cono
+        anello(R_foro * 0.68, sp + 0.15, T("#5c4a1a"), 0.8, 23)
+        disco(R_foro * 0.26, sp + 0.2, T("#2b2418"), ORO, 0.9, 24)         # parapolvere
 
     # numero del driver accanto alla flangia, per riconoscerlo nelle linguette
     p = cerchio_su_faccia(f, u, v, R_fl * 1.12, sp, X, Y, Z, n=8)[1]
@@ -1524,10 +1634,17 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
     colori = (0.55 + 0.45 * np.abs(normali @ luce))[:, None] * colori
     poligoni, colori = taglia_poligoni(quad, colori, piani)
 
-    if poligoni:
+    if poligoni and "alpha" in tinte:              # vetro olografico: facce trasparenti
+        rgba = np.column_stack([np.clip(colori, 0, 1), np.full(len(colori), tinte["alpha"])])
+        pc = Poly3DCollection(poligoni, facecolors=rgba, edgecolors="none", linewidths=0)
+        pc.set_zorder(1)
+        ax.add_collection3d(pc)
+    elif poligoni:
         pc = Poly3DCollection(poligoni, facecolors=colori, edgecolors=colori, linewidths=0.3)
         pc.set_zorder(1)
         ax.add_collection3d(pc)
+    if "bordo" in tinte:
+        disegna_bagliore(ax, dim, tinte["bordo"])
 
     # facce di taglio (bordi delle pareti con perimetri e infill). Sono migliaia di
     # rettangoli sottili che si toccano: vanno disegnati SENZA antialiasing, altrimenti
@@ -1586,6 +1703,28 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
     return selezionabili
 
 
+def disegna_bagliore(ax, dim, colore):
+    """Tema Olografico: spigoli luminosi della cassa (alone largo e tenue + filo
+    chiaro) e un pulviscolo di punti di luce attorno, sempre uguale (seme fisso)."""
+    X, Y, Z = dim
+    v = np.array([[x, y, z] for x in (0, X) for y in (0, Y) for z in (0, Z)], dtype=float)
+    spigoli = [(i, j) for i in range(8) for j in range(i + 1, 8) if np.count_nonzero(v[i] != v[j]) == 1]
+    for i, j in spigoli:
+        P = v[[i, j]]
+        for lw, a in ((7, 0.07), (3.5, 0.16), (1.2, 0.95)):
+            ax.plot(P[:, 0], P[:, 1], P[:, 2], color=colore, lw=lw, alpha=a, zorder=30,
+                    solid_capstyle="round")
+    rng = np.random.default_rng(7)
+    n = 70
+    c = np.array([X, Y, Z]) / 2
+    P = c + (rng.random((n, 3)) - 0.5) * np.array([X, Y, Z]) * 1.9
+    dimensioni = rng.random(n) ** 3 * 14 + 1
+    ax.scatter(P[:, 0], P[:, 1], P[:, 2], s=dimensioni * 4, color=colore, alpha=0.06, zorder=31,
+               depthshade=False, linewidths=0)
+    ax.scatter(P[:, 0], P[:, 1], P[:, 2], s=dimensioni * 0.6, color=(0.92, 0.98, 1.0),
+               alpha=0.75, zorder=32, depthshade=False, linewidths=0)
+
+
 def inviluppo_convesso(P):
     """Inviluppo convesso 2D (algoritmo della catena monotona)."""
     P = np.unique(np.round(P, 3), axis=0)
@@ -1618,9 +1757,21 @@ def disegna_spettro(ax, fc1, fc2, modi):
         lato.set_visible(False)
 
     # bande delle tre vie: sfumature scure di oro, bronzo e argento
-    ax.axvspan(20, fc1, color="#3d2f0c", alpha=0.9, lw=0)
-    ax.axvspan(fc1, fc2, color="#2a2418", alpha=0.9, lw=0)
-    ax.axvspan(fc2, 20000, color="#1c1f22", alpha=0.9, lw=0)
+    ax.axvspan(20, fc1, color=T("#3d2f0c"), alpha=0.9, lw=0)
+    ax.axvspan(fc1, fc2, color=T("#2a2418"), alpha=0.9, lw=0)
+    ax.axvspan(fc2, 20000, color=T("#1c1f22"), alpha=0.9, lw=0)
+    if TEMA == "Olografico":
+        # densità dei modi lungo la frequenza (curve morbide, in scala logaritmica)
+        lx = np.linspace(np.log10(20), np.log10(20000), 500)
+        for gruppo, frequenze in modi.items():
+            f = np.array([q for q in frequenze if 20 <= q <= 20000])
+            if len(f) == 0:
+                continue
+            dens = np.exp(-0.5 * ((lx[:, None] - np.log10(f)[None, :]) / 0.09) ** 2).sum(axis=1)
+            dens = 0.62 * dens / max(dens.max(), 1.0)
+            colore = COLORI_MODI.get(gruppo) or COLORI_ALTRI[gruppo]
+            ax.fill_between(10 ** lx, 0, dens, color=colore, alpha=0.16, lw=0)
+            ax.plot(10 ** lx, dens, color=colore, lw=1.3, alpha=0.85)
     for x0, x1, nome in [(20, fc1, "WOOFER"), (fc1, fc2, "MEDIO"), (fc2, 20000, "TWEETER")]:
         ax.text(np.sqrt(x0 * x1), 0.93, nome, ha="center", va="top", fontsize=8, color=ORO)
 
@@ -2067,8 +2218,9 @@ def modi_vicini_ai_crossover(modi, crossover):
 
 
 class App(tk.Tk):
-    def __init__(self):
+    def __init__(self, ripristino=None):
         super().__init__()
+        self._riavvio = None
         self.title("Monitor FDM – Previsione modi e STL")
         self.geometry("1760x880")
         self.minsize(1720, 840)
@@ -2079,6 +2231,8 @@ class App(tk.Tk):
         ft = primo_font_disponibile(self, FONT_TITOLI)
         fn = primo_font_disponibile(self, FONT_NUMERI)
         fm = primo_font_disponibile(self, FONT_TESTO)
+        if TEMA == "Olografico":                    # tutto senza grazie, come nel mockup
+            ft = fm = primo_font_disponibile(self, FONT_SANS)
         self.f_etichetta = (fm, 11, "bold")
         self.f_mono_p = (fm, 9, "bold")
         self.f_titolo = (ft, 12, "bold")
@@ -2086,6 +2240,9 @@ class App(tk.Tk):
         self.f_risultato = (fn, 12, "bold")
         self.f_pulsante = (ft, 10, "bold")
         self.f_piccolo = (ft, 9, "bold")
+        if TEMA == "Olografico":                    # tratto più leggero
+            self.f_etichetta, self.f_mono_p = (fm, 11), (fm, 9)
+            self.f_numero, self.f_pulsante, self.f_piccolo = (fn, 11), (ft, 10), (ft, 9)
 
         self.v = {k: tk.StringVar(value=f"{val:g}") for k, val in DEFAULT.items()}
         self.materiale = tk.StringVar(value="PETG")
@@ -2153,6 +2310,17 @@ class App(tk.Tk):
         self.materiale.trace_add("write", lambda *_: self._proprieta_materiale())
         for var in variabili:
             var.trace_add("write", lambda *_: self._programma_aggiornamento())
+        if ripristino is None:
+            self.colore.set(leggi_impostazioni().get("colore", "Bianco"))
+            self._istantanea = self.configurazione()
+        if ripristino:                             # riaperta dopo un cambio di tema
+            self.applica_configurazione(ripristino["config"])
+            self.nome_config, self._istantanea = ripristino["nome"], ripristino["istantanea"]
+            self.geometry(ripristino["geometria"])
+            if ripristino.get("zoomed"):
+                self.after(0, lambda: self.state("zoomed"))
+            self._aggiorna_nome()
+        self.colore.trace_add("write", lambda *_: self._controlla_tema())
         self.aggiorna()
         barra_titolo_scura(self)
 
@@ -2216,7 +2384,7 @@ class App(tk.Tk):
                                ("SALVA COME…", self._salva_come), ("CARTELLA", self._apri_cartella)]:
             Pulsante(barra, testo, self.f_pulsante, 0, comando=comando).pack(side="left", padx=(8, 0))
         # filo dorato sfumato sotto la barra
-        for colore in ("#3a2e12", ORO_MEDIO, "#3a2e12"):
+        for colore in (T("#3a2e12"), ORO_MEDIO, T("#3a2e12")):
             tk.Frame(self, bg=colore, height=1).pack(fill="x", padx=14)
         self.bind_all("<Control-s>", lambda _e: self._salva())
         self.protocol("WM_DELETE_WINDOW", self._chiudi_programma)
@@ -2406,6 +2574,27 @@ class App(tk.Tk):
                 subprocess.Popen(["xdg-open", str(cartella)])
         except OSError:
             Dialogo(self, "Cartella configurazioni", str(cartella))
+
+    def _controlla_tema(self):
+        """'Olografico' cambia tutta l'interfaccia: si salva lo stato, si chiude la
+        finestra e se ne riapre una nuova con il tema giusto (vedi main)."""
+        colore = self.colore.get()
+        scrivi_impostazioni(colore=colore)
+        tema = "Olografico" if colore == "Olografico" else "Orokin"
+        if tema == TEMA or self._riavvio is not None:
+            return
+        self._riavvio = {"tema": tema, "nome": self.nome_config, "istantanea": self._istantanea,
+                         "geometria": self.geometry(), "zoomed": self.state() == "zoomed"}
+        self.after_idle(self._esegui_riavvio)
+
+    def _esegui_riavvio(self):
+        self._riavvio["config"] = self.configurazione()
+        for attesa in self.tk.call("after", "info"):       # niente aggiornamenti in sospeso
+            try:
+                self.after_cancel(attesa)
+            except tk.TclError:
+                pass
+        self.destroy()
 
     def _chiudi_programma(self):
         if self._ok_perdere_modifiche():
@@ -3108,13 +3297,13 @@ class App(tk.Tk):
         self.piano_sezione.trace_add("write", lambda *_: self._cambia_piano())
         self.suggerimento = tk.Label(interno, bg=NERO, fg=ORO_CHIARO, font=self.f_numero, justify="left")
         # colore del filamento: scritta in basso a sinistra, oro al passaggio, clic = cambia
-        self.scritta_colore = tk.Label(interno, textvariable=self.colore, bg=NERO, fg="#ffffff",
+        self.scritta_colore = tk.Label(interno, textvariable=self.colore, bg=NERO, fg=T("#ffffff"),
                                        font=self.f_pulsante, cursor="hand2")
         self.scritta_colore.place(x=12, rely=1.0, y=-10, anchor="sw")
         self.scritta_colore.bind("<Enter>", lambda _e: self.scritta_colore.configure(fg=ORO_CHIARO))
-        self.scritta_colore.bind("<Leave>", lambda _e: self.scritta_colore.configure(fg="#ffffff"))
+        self.scritta_colore.bind("<Leave>", lambda _e: self.scritta_colore.configure(fg=T("#ffffff")))
         self.scritta_colore.bind("<Button-1>", lambda _e: self.colore.set(
-            "Nero" if self.colore.get() == "Bianco" else "Bianco"))
+            {"Bianco": "Nero", "Nero": "Olografico"}.get(self.colore.get(), "Bianco")))
         self.bind("<Return>", self._conferma_nascondi)
         self.bind("<KP_Enter>", self._conferma_nascondi)
         self.bind("<Escape>", self._esc)
@@ -3671,7 +3860,7 @@ class App(tk.Tk):
             return
 
         drivers, err_d, avvisi = self.leggi_driver(p["X"], p["Y"], p["Z"], p["raccordo"], p["spessore"])
-        self.etichetta_stato.config(fg=ROSSO_ERR if err_d else "#e0a050")
+        self.etichetta_stato.config(fg=ROSSO_ERR if err_d else T("#e0a050"))
         self.stato.set("  ◆  ".join(err_d + avvisi))
 
         t = p["spessore"]
@@ -3804,5 +3993,19 @@ class App(tk.Tk):
     # PUNTO DI AGGANCIO 2: export STL (fase successiva, collegato al bottone "ESPORTA STL")
 
 
+def main():
+    """Apre la finestra; se l'utente cambia tema la riapre con lo stato di prima."""
+    colore = leggi_impostazioni().get("colore", "Bianco")
+    imposta_tema("Olografico" if colore == "Olografico" else "Orokin")
+    ripristino = None
+    while True:
+        app = App(ripristino)
+        app.mainloop()
+        if not app._riavvio:
+            break
+        ripristino = app._riavvio
+        imposta_tema(ripristino["tema"])
+
+
 if __name__ == "__main__":
-    App().mainloop()
+    main()
