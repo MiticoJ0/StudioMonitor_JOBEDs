@@ -218,6 +218,45 @@ def cartella_configurazioni():
     return cartella
 
 
+def attiva_dpi_per_monitor():
+    """Windows: il programma disegna da sé alla risoluzione vera di ogni monitor
+    (niente immagini stirate e sfocate). Va chiamata prima di creare la finestra."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    try:
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))   # per monitor v2
+    except (AttributeError, OSError):
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except (AttributeError, OSError):
+            pass
+
+
+def dpi_finestra(finestra):
+    """DPI del monitor su cui sta la finestra (Windows), None altrove."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    try:
+        finestra.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(finestra.winfo_id()) or finestra.winfo_id()
+        dpi = ctypes.windll.user32.GetDpiForWindow(hwnd)
+        return int(dpi) if dpi else None
+    except (AttributeError, OSError, tk.TclError):
+        return None
+
+
+def tasto_mouse_premuto():
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    try:
+        return bool(ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x8000)
+    except (AttributeError, OSError):
+        return False
+
+
 def file_impostazioni():
     return cartella_configurazioni().parent / "impostazioni.json"
 
@@ -454,6 +493,7 @@ def immagine_cerchio(diametro, colore, sfondo=None, ss=4):
 FONT_CERCHIATI = ["seguisym.ttf", "NotoSansCJK-Bold.ttc", "NotoSansSymbols2-Regular.ttf", "FreeSerif.ttf"]
 FONT_SANS_GRASSETTO = ["seguibl.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"]
 FONT_SANS_NORMALE = ["segoeui.ttf", "arial.ttf", "DejaVuSans.ttf"]
+FONT_TITOLI_PIL = ["bahnschrift.ttf", "seguisb.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"]
 _CACHE_FONT_PIL = {}
 
 
@@ -480,6 +520,45 @@ def font_pil(candidati, px, glifo=None):
     return trovato
 
 
+class BarraStato(tk.Canvas):
+    """Riga di stato in basso: una barra arrotondata arancio (avviso) o rossa
+    (errore) con l'icona ⚠ e il testo bianco; sparisce quando non c'è niente da dire."""
+
+    def __init__(self, genitore, variabile, font, larghezza=820):
+        super().__init__(genitore, bg=NERO, highlightthickness=0, bd=0, height=1, width=1)
+        self.var, self.font, self.larghezza, self.errore = variabile, font, larghezza, False
+        self._img = None
+        variabile.trace_add("write", lambda *_: self.after_idle(self._ridisegna))
+
+    def config(self, fg=None, **kw):              # compatibile con il vecchio Label
+        if fg is not None:
+            self.errore = fg == ROSSO_ERR
+            self.after_idle(self._ridisegna)
+        if kw:
+            super().configure(**kw)
+
+    def _ridisegna(self):
+        if not self.winfo_exists():
+            return
+        self.delete("all")
+        testo = self.var.get().strip()
+        if not testo:
+            super().configure(width=1, height=1)
+            return
+        f = tkfont.Font(root=self, font=self.font)
+        id_t = self.create_text(0, 0, text=testo, font=self.font, anchor="nw", width=self.larghezza - 60)
+        x0, y0, x1, y1 = self.bbox(id_t)
+        self.delete(id_t)
+        w, h = min(self.larghezza, x1 - x0 + 64), max(y1 - y0, f.metrics("linespace")) + 14
+        fondo = "#d9472b" if self.errore else "#e0662c"
+        self._img = immagine_arrotondata(w, h, 9, [T("#7a2a14"), "#f08a5a"], fondo)
+        super().configure(width=w, height=h)
+        self.create_image(0, 0, image=self._img, anchor="nw")
+        self.create_text(22, h / 2, text="⚠", font=(self.font[0], self.font[1] + 3, "bold"), fill="#ffffff")
+        self.create_text(42, h / 2, text=testo, font=self.font, fill="#ffffff", anchor="w",
+                         width=self.larghezza - 60)
+
+
 class TitoloCerchi(tk.Canvas):
     """Titolo in lettere cerchiate nere, come 🅜🅞🅝🅘🅣🅞🅡: pallino dorato pieno con la
     lettera "scavata" (nera). Usa i glifi Unicode veri se un font di sistema li ha
@@ -502,6 +581,24 @@ class TitoloCerchi(tk.Canvas):
             simboli = font_pil(FONT_CERCHIATI, max(6, int(round(100 * D / max(y1 - y0, 1)))), "\U0001F15C")
 
         righe = testo.split("\n")
+        if TEMA != "Olografico":                    # Orokin: maiuscole piene, spaziate, d'oro
+            fnt = font_pil(FONT_TITOLI_PIL, int(round(D * 0.95))) or sans
+            traccia = D * 0.14
+            larghezze = [sum(fnt.getlength(ch) + traccia for ch in r) - traccia for r in righe]
+            asc, disc = fnt.getmetrics()
+            img = Image.new("RGB", (max(1, int(max(larghezze)) + 2), len(righe) * (asc + disc)), NERO)
+            dis = ImageDraw.Draw(img)
+            for i, riga in enumerate(righe):
+                x = 0
+                for ch in riga:
+                    dis.text((x, i * (asc + disc)), ch, font=fnt, fill=colore)
+                    x += fnt.getlength(ch) + traccia
+            bb = img.getbbox() or (0, 0, img.width, img.height)
+            img = img.crop((0, max(0, bb[1] - 1), img.width, min(img.height, bb[3] + 2)))
+            self._immagine = ImageTk.PhotoImage(img)
+            self.create_image(0, 0, image=self._immagine, anchor="nw")
+            self.configure(width=img.width, height=img.height)
+            return
 
         def largo(ch):
             if "A" <= ch.upper() <= "Z":
@@ -1019,9 +1116,9 @@ PALETTE = {
     "Olografico": {"esterno": (0.36, 0.72, 0.95), "interno": (0.22, 0.50, 0.75), "camera": (0.80, 0.66, 0.38),
                    "rinforzo": (0.40, 0.70, 0.92), "pieno": (0.80, 0.92, 0.99), "infill": (0.42, 0.64, 0.82),
                    "vuoto": (0.04, 0.07, 0.11), "alpha": 0.20, "bordo": (0.62, 0.90, 1.0)},
-    "Nero":   {"esterno": (0.30, 0.30, 0.31), "interno": (0.22, 0.22, 0.23), "camera": (0.36, 0.34, 0.31),
+    "Nero":   {"esterno": (0.27, 0.28, 0.30), "interno": (0.22, 0.22, 0.23), "camera": (0.36, 0.34, 0.31),
                "rinforzo": (0.34, 0.34, 0.35), "pieno": (0.34, 0.34, 0.35), "infill": (0.52, 0.51, 0.48),
-               "vuoto": (0.06, 0.06, 0.06)},
+               "vuoto": (0.06, 0.06, 0.06), "griglia": 0.62},
 }
 COLORE_TAGLIO_PIENO = np.array(PALETTE["Bianco"]["pieno"])
 COLORE_TAGLIO_INFILL = np.array(PALETTE["Bianco"]["infill"])
@@ -1620,7 +1717,10 @@ def disegna_driver(ax, X, Y, Z, d, numero, cam, stile=None, sezione=None):
     if np.dot(NORMALI[f], cam) <= 1e-3:       # faccia non visibile (o vista di taglio)
         return None
     sp = d["sp"]
-    colore_flangia = {"hover": T("#7d6528"), "sel": ORO}.get(stile, T("#2a2210"))
+    if TEMA == "Olografico":
+        colore_flangia = {"hover": T("#7d6528"), "sel": ORO}.get(stile, T("#2a2210"))
+    else:                                          # flangia d'oro piena
+        colore_flangia = {"hover": "#e6c76a", "sel": "#f3dc8c"}.get(stile, "#c39a3c")
     piani = [sezione] if sezione else []
 
     def disco(r, off, fc, ec, lw, z):
@@ -1647,8 +1747,9 @@ def disegna_driver(ax, X, Y, Z, d, numero, cam, stile=None, sezione=None):
         disco(R_foro * 0.5, sp + 0.2, T("#c9a54e"), ORO_CHIARO, 0.9, 23)   # cupola
     else:
         disco(R_foro * 0.92, sp + 0.1, T("#14110a"), ORO_MEDIO, 0.9, 22)    # cono
-        anello(R_foro * 0.68, sp + 0.15, T("#5c4a1a"), 0.8, 23)
-        disco(R_foro * 0.26, sp + 0.2, T("#2b2418"), ORO, 0.9, 24)         # parapolvere
+        anello(R_foro * 0.68, sp + 0.15, T("#5c4a1a") if TEMA == "Olografico" else "#c39a3c",
+               0.8 if TEMA == "Olografico" else 1.6, 23)
+        disco(R_foro * 0.26, sp + 0.2, T("#2b2418"), ORO, 0.9 if TEMA == "Olografico" else 1.6, 24)  # parapolvere
 
     # numero del driver accanto alla flangia, per riconoscerlo nelle linguette
     p = cerchio_su_faccia(f, u, v, R_fl * 1.12, sp, X, Y, Z, n=8)[1]
@@ -1742,6 +1843,11 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
     if poligoni and "alpha" in tinte:              # vetro olografico: facce trasparenti
         rgba = np.column_stack([np.clip(colori, 0, 1), np.full(len(colori), tinte["alpha"])])
         pc = Poly3DCollection(poligoni, facecolors=rgba, edgecolors="none", linewidths=0)
+        pc.set_zorder(1)
+        ax.add_collection3d(pc)
+    elif poligoni and "griglia" in tinte:          # facce con la griglia della mesh in vista
+        pc = Poly3DCollection(poligoni, facecolors=colori, edgecolors=np.clip(colori, 0, 1) * tinte["griglia"],
+                              linewidths=0.6)
         pc.set_zorder(1)
         ax.add_collection3d(pc)
     elif poligoni:
@@ -1865,18 +1971,24 @@ def disegna_spettro(ax, fc1, fc2, modi):
     ax.axvspan(20, fc1, color=T("#3d2f0c"), alpha=0.9, lw=0)
     ax.axvspan(fc1, fc2, color=T("#2a2418"), alpha=0.9, lw=0)
     ax.axvspan(fc2, 20000, color=T("#1c1f22"), alpha=0.9, lw=0)
-    if TEMA == "Olografico":
-        # densità dei modi lungo la frequenza (curve morbide, in scala logaritmica)
-        lx = np.linspace(np.log10(20), np.log10(20000), 500)
-        for gruppo, frequenze in modi.items():
-            f = np.array([q for q in frequenze if 20 <= q <= 20000])
-            if len(f) == 0:
-                continue
-            dens = np.exp(-0.5 * ((lx[:, None] - np.log10(f)[None, :]) / 0.09) ** 2).sum(axis=1)
-            dens = 0.62 * dens / max(dens.max(), 1.0)
-            colore = COLORI_MODI.get(gruppo) or COLORI_ALTRI[gruppo]
-            ax.fill_between(10 ** lx, 0, dens, color=colore, alpha=0.16, lw=0)
-            ax.plot(10 ** lx, dens, color=colore, lw=1.3, alpha=0.85)
+    # griglia verticale leggera sulle frequenze principali
+    for fg in (50, 100, 200, 500, 1000, 2000, 5000, 10000):
+        ax.axvline(fg, color=ARGENTO_SC, lw=0.5, alpha=0.18, zorder=0.5)
+    # curve di risonanza: per ogni gruppo la somma delle risposte dei suoi modi
+    # (oscillatore smorzato, Q = 8) sul primo modo -> un picco per modo
+    fx = np.logspace(np.log10(20), np.log10(20000), 900)
+    Q = 4.0
+    for gruppo, frequenze in modi.items():
+        fn = np.array([q for q in frequenze[:12] if 20 <= q <= 20000])
+        if len(fn) == 0:
+            continue
+        r = fx[:, None] / fn[None, :]
+        H = ((r / Q) / np.sqrt((1 - r ** 2) ** 2 + (r / Q) ** 2)).sum(axis=1)   # passa-banda: 0 lontano dal modo
+        H = 0.7 * H / H.max()
+        colore = COLORI_MODI.get(gruppo) or COLORI_ALTRI[gruppo]
+        if TEMA == "Olografico":
+            ax.fill_between(fx, 0, H, color=colore, alpha=0.14, lw=0)
+        ax.plot(fx, H, color=colore, lw=1.3, alpha=0.9)
     for x0, x1, nome in [(20, fc1, "WOOFER"), (fc1, fc2, "MEDIO"), (fc2, 20000, "TWEETER")]:
         ax.text(np.sqrt(x0 * x1), 0.93, nome, ha="center", va="top", fontsize=8, color=ORO)
 
@@ -2328,7 +2440,13 @@ class App(tk.Tk):
         self._riavvio = None
         self.title("Monitor FDM – Previsione modi e STL")
         self.geometry("1760x880")
-        self.minsize(1720, 840)
+        if ripristino and ripristino.get("pos"):     # riapre sullo stesso monitor di prima
+            self.geometry("+%d+%d" % tuple(ripristino["pos"]))
+        # scala giusta per il monitor su cui si apre (laptop 150 %, fisso 100 %, ...)
+        self._dpi = dpi_finestra(self)
+        if self._dpi:
+            self.tk.call("tk", "scaling", self._dpi / 72.0)
+        self.minsize(1100, 700)
         if sys.platform == "win32":
             self.after(0, lambda: self.state("zoomed"))   # parte a schermo intero (massimizzata)
         self.configure(bg=NERO)
@@ -2425,6 +2543,8 @@ class App(tk.Tk):
                 self.geometry(ripristino["geometria"])
             self._aggiorna_nome()
         self.colore.trace_add("write", lambda *_: self._controlla_tema())
+        if self._dpi:
+            self.after(1000, self._controlla_dpi)
         self.aggiorna()
         barra_titolo_scura(self)
 
@@ -2481,8 +2601,7 @@ class App(tk.Tk):
 
         basso = self._frame(principale)
         basso.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
-        self.etichetta_stato = tk.Label(basso, textvariable=self.stato, bg=NERO, fg=ROSSO_ERR,
-                                        font=self.f_numero, wraplength=850, justify="left")
+        self.etichetta_stato = BarraStato(basso, self.stato, self.f_numero)
         self.etichetta_stato.pack(side="left")
         Pulsante(basso, "ESPORTA STL", self.f_pulsante, stato="disabled", forma="esagono").pack(side="right")
         Pulsante(basso, "ESPORTA MODI", self.f_pulsante, comando=self._esporta_modi,
@@ -2494,7 +2613,7 @@ class App(tk.Tk):
     def _barra_superiore(self):
         barra = self._frame(self)
         barra.pack(fill="x", padx=14, pady=(10, 8))
-        TitoloCerchi(barra, "CONFIGURAZIONE", self.f_titolo, 22).pack(side="left", padx=(4, 12))
+        TitoloCerchi(barra, "CONFIGURAZIONE", self.f_titolo, 22 if TEMA == "Olografico" else 24).pack(side="left", padx=(4, 12))
         self.p_config = Pulsante(barra, "senza nome  ▾", self.f_pulsante, 240,
                                  comando=self._menu_configurazioni)
         self.p_config.pack(side="left")
@@ -2701,9 +2820,26 @@ class App(tk.Tk):
         tema = "Olografico" if colore == "Olografico" else "Orokin"
         if tema == TEMA or self._riavvio is not None:
             return
+        self._riavvia(tema)
+
+    def _riavvia(self, tema):
         self._riavvio = {"tema": tema, "nome": self.nome_config, "istantanea": self._istantanea,
-                         "geometria": self.geometry(), "zoomed": self.state() == "zoomed"}
+                         "geometria": self.geometry(), "zoomed": self.state() == "zoomed",
+                         "pos": [self.winfo_rootx() + 40, self.winfo_rooty() + 40]}
         self.after_idle(self._esegui_riavvio)
+
+    def _controlla_dpi(self):
+        """Se la finestra è stata spostata su un monitor con un'altra scala (per
+        esempio dal fisso al laptop), si riapre lì con le misure giuste: Tk da solo
+        non ingrandisce scritte e disegni. Aspetta che il tasto del mouse sia
+        rilasciato, così non riparte a metà trascinamento."""
+        if self._riavvio is not None or not self.winfo_exists():
+            return
+        dpi = dpi_finestra(self)
+        if dpi and dpi != self._dpi and not tasto_mouse_premuto():
+            self._riavvia(TEMA)
+            return
+        self.after(700, self._controlla_dpi)
 
     def _esegui_riavvio(self):
         """Riapre il programma in un processo nuovo con il tema scelto e lo stato
@@ -3004,7 +3140,8 @@ class App(tk.Tk):
             w.destroy()
         cv = self._variabili_custom(faccia)
         piccolo = self.f_piccolo
-        TitoloCerchi(f, NOMI_FACCE[faccia].upper().replace(" ", "\n", 1), self.f_titolo, 13).grid(
+        TitoloCerchi(f, NOMI_FACCE[faccia].upper().replace(" ", "\n", 1), self.f_titolo,
+                     13 if TEMA == "Olografico" else 15).grid(
             row=0, column=0, columnspan=2, sticky="w")
         Spunta(f, "Custom infill", cv["attivo"], self.f_etichetta).grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(6, 4))
@@ -3524,7 +3661,7 @@ class App(tk.Tk):
         f = cornice.interno
         testa = self._frame(f)
         testa.pack(fill="x")
-        TitoloCerchi(testa, "RINFORZI", self.f_titolo, 15).pack(side="left", pady=(2, 0))
+        TitoloCerchi(testa, "RINFORZI", self.f_titolo, 15 if TEMA == "Olografico" else 21).pack(side="left", pady=(2, 0))
         Pulsante(testa, "+", self.f_pulsante, 30, comando=self._aggiungi_rinforzo).pack(side="right")
 
         # area scorrevole con la rotella
@@ -3719,7 +3856,7 @@ class App(tk.Tk):
         # intestazione: titolo + numero di driver (− n +)
         testa = self._frame(f)
         testa.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
-        TitoloCerchi(testa, "DRIVER", self.f_titolo, 20).pack(side="left")
+        TitoloCerchi(testa, "DRIVER", self.f_titolo, 20 if TEMA == "Olografico" else 21).pack(side="left")
         Pulsante(testa, "+", self.f_pulsante, 30, comando=lambda: self._cambia_numero_driver(+1),
                  stato="normal" if self.n_driver.get() < MAX_DRIVER else "disabled").pack(side="right")
         tk.Label(testa, text=str(self.n_driver.get()), bg=NERO, fg=ARGENTO,
@@ -3917,7 +4054,7 @@ class App(tk.Tk):
 
         ris = self._frame(f)
         ris.grid(row=3, column=0, sticky="ew", padx=4, pady=(12, 0))
-        TitoloCerchi(ris, "MODI NATURALI", self.f_titolo, 20).grid(
+        TitoloCerchi(ris, "MODI NATURALI", self.f_titolo, 20 if TEMA == "Olografico" else 22).grid(
             row=0, column=0, columnspan=4, sticky="w", pady=(0, 4))
         colori = dict(COLORI_MODI, **COLORI_ALTRI)
         for r, gruppo in enumerate(colori, start=1):
@@ -4153,7 +4290,8 @@ class App(tk.Tk):
 
 def main():
     """Apre la finestra. Con --ripristino <file> riparte dallo stato salvato al
-    cambio di tema (vedi App._esegui_riavvio)."""
+    cambio di tema o di monitor (vedi App._esegui_riavvio)."""
+    attiva_dpi_per_monitor()
     ripristino = None
     if "--ripristino" in sys.argv[1:-1]:
         percorso = Path(sys.argv[sys.argv.index("--ripristino") + 1])
