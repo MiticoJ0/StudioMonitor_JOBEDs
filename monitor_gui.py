@@ -104,6 +104,7 @@ MAPPA_OLTREMARE = {
     "#1d180c": "#0c1c3c", "#3a3220": "#223658", "#15120b": "#081734", "#14110a": "#081734",
     "#5c4a1a": "#8a7446", "#2b2418": "#12244a", "#3d2f0c": "#0d1f40", "#2a2418": "#10224a",
     "#1c1f22": "#0e1a34", "#f4f1e8": "#eaf2ff", "#ffffff": "#eaf2ff",
+    "#3b3424": "#4a4532", "#54482d": "#665a38", "#6b5a36": "#857047",   # arabeschi d'oro sul blu
 }
 # colori scritti in chiaro nel codice → loro equivalente sul fondo avorio
 MAPPA_AVORIO = {
@@ -3804,12 +3805,9 @@ class App(tk.Tk):
         f = c.interno
         TitoloCerchi(f, "COMPONENTI\nFILTRI", self.f_titolo, 15).grid(row=0, column=0, columnspan=3,
                                                                         sticky="w", pady=(0, 6))
-        for r, (nome, unita) in enumerate([("Induttori", "mH"), ("Resistenze", "Ω"),
-                                           ("Condensatori", "µF")], start=1):
-            self._etichetta(f, nome, font=self.f_mono_p).grid(row=r, column=0, sticky="w", pady=4)
-            self.ve["comp_" + nome] = tk.StringVar(value="—")
-            CellaValore(f, self.ve["comp_" + nome], self.f_numero, 70).grid(row=r, column=1, padx=(8, 4), pady=4)
-            self._etichetta(f, unita, font=self.f_mono_p).grid(row=r, column=2, sticky="w")
+        # elenco dei componenti messi nel CROSSOVER (si riempie da solo)
+        self._xo_lista = self._frame(f)
+        self._xo_lista.grid(row=1, column=0, columnspan=3, sticky="nw")
 
 
     def _stile_grafico_el(self, ax):
@@ -4218,7 +4216,10 @@ class App(tk.Tk):
         ts.bind("<Button-1>", self._xo_premi)
         ts.bind("<B1-Motion>", self._xo_trascina)
         ts.bind("<ButtonRelease-1>", self._xo_rilascia)
-        ts.bind("<Double-Button-1>", self._xo_ruota)
+        ts.bind("<Double-Button-1>", self._xo_doppio)
+        self.bind_all("<KeyPress-r>", self._xo_tasto_r, add="+")
+        self.bind_all("<KeyPress-R>", self._xo_tasto_r, add="+")
+        self._xo_editor = None
         ts.bind("<Button-3>", self._xo_elimina)
         ts.bind("<Motion>", self._xo_muovi)
         ts.bind("<Leave>", lambda e: self._xo_muovi(None))
@@ -4343,9 +4344,7 @@ class App(tk.Tk):
             return "Vin"
         usati = {c["nome"] for c in self.circuito["comp"]}
         if tipo == "S":
-            for nome in ("Woofer", "Mid", "Tweeter"):
-                if nome not in usati:
-                    return nome
+            return "Driver"
         k = 1
         while f"{tipo}{k}" in usati:
             k += 1
@@ -4413,12 +4412,140 @@ class App(tk.Tk):
             seg.append((x2, y1, x2, y2))
         return seg
 
-    def _xo_ruota(self, e):
-        sotto = self._xo_componente_sotto(e.x, e.y)
-        if sotto and sotto[0] == "comp":
-            c = self.circuito["comp"][sotto[1]]
+    XO_UNITA = {"L": "mH", "C": "µF", "R": "Ω", "G": "V"}
+    XO_DRIVER = ("Woofer", "Midwoofer", "Tweeter")
+
+    def _xo_tasto_r(self, e):
+        """R col cursore sopra un componente = ruota di 90° (non mentre si scrive)."""
+        if self.scheda.get() != "Elettrica" or isinstance(e.widget, tk.Entry):
+            return
+        if self._xo_sotto and self._xo_sotto[0] == "comp":
+            c = self.circuito["comp"][self._xo_sotto[1]]
             c["rot"] = (c["rot"] + 1) % 4
             self._xo_cambiato()
+
+    def _xo_doppio(self, e):
+        sotto = self._xo_componente_sotto(e.x, e.y)
+        if not sotto or sotto[0] != "comp":
+            return
+        i = sotto[1]
+        c = self.circuito["comp"][i]
+        if c["tipo"] == "S":
+            self._xo_menu_driver(i, e)
+        elif c["tipo"] in self.XO_UNITA:
+            self._xo_apri_editor(i)
+
+    def _xo_menu_driver(self, i, e):
+        """Tendina col nome del driver: prende FRD e ZMA caricati nella sezione DRIVER."""
+        with tema(self._tema_xo):
+            menu = tk.Menu(self, tearoff=0, bg=NERO_CAMPO, fg=ARGENTO, activebackground=ORO_SCURO,
+                           activeforeground=ORO_CHIARO, font=self.f_pulsante, bd=0)
+        for nome in self.XO_DRIVER:
+            menu.add_command(label=nome, command=lambda n=nome: self._xo_scegli_driver(i, n))
+        menu.tk_popup(e.x_root, e.y_root)
+
+    def _xo_driver_file(self, nome):
+        ve = getattr(self, "ve", {})
+        return [t for t in ("FRD", "ZMA") if ve.get(f"{nome}_{t}_dati") is not None]
+
+    def _xo_scegli_driver(self, i, nome):
+        self.circuito["comp"][i]["nome"] = nome
+        self._xo_cambiato()
+        presenti = self._xo_driver_file(nome)
+        if len(presenti) < 2:
+            mancano = [t for t in ("FRD", "ZMA") if t not in presenti]
+            testo = "FRD e ZMA non caricati" if len(mancano) == 2 else f"{mancano[0]} non caricato"
+            Dialogo(self, nome, testo + f"\n(caricali nella sezione DRIVER, riga {nome})", ["OK"])
+
+    def _xo_apri_editor(self, i):
+        """Rettangolino più scuro sopra l'etichetta, dove si scrive il valore."""
+        self._xo_chiudi_editor(salva=True)
+        c = self.circuito["comp"][i]
+        with tema(self._tema_xo):
+            var = tk.StringVar(value=c.get("valore", ""))
+            ed = tk.Entry(self.tela_schema, textvariable=var, width=7, justify="center", font=self.f_mono_p,
+                          bg="#020918", fg=ORO_CHIARO, insertbackground=ORO_CHIARO, relief="flat", bd=0,
+                          highlightthickness=1, highlightbackground=ORO_SCURO, highlightcolor=ORO_MEDIO)
+        self._xo_editor = (i, ed, var)
+        self._disegna_circuito()
+        ed.focus_set()
+        ed.select_range(0, "end")
+        ed.bind("<Return>", lambda _e: self._xo_chiudi_editor(salva=True))
+        ed.bind("<KP_Enter>", lambda _e: self._xo_chiudi_editor(salva=True))
+        ed.bind("<Escape>", lambda _e: self._xo_chiudi_editor(salva=False))
+        ed.bind("<FocusOut>", lambda _e: self._xo_chiudi_editor(salva=True))
+
+    def _xo_chiudi_editor(self, salva):
+        if not self._xo_editor:
+            return
+        i, ed, var = self._xo_editor
+        self._xo_editor = None
+        testo = var.get().strip().replace(",", ".")
+        try:
+            ed.destroy()
+        except tk.TclError:
+            pass
+        if not salva or i >= len(self.circuito["comp"]):
+            self._disegna_circuito()
+            return
+        c = self.circuito["comp"][i]
+        if testo:
+            try:
+                v = float(testo)
+                if v <= 0:
+                    raise ValueError
+                testo = f"{v:g}"
+            except ValueError:
+                self.bell()
+                self._disegna_circuito()
+                return
+        if testo != c.get("valore", ""):
+            if testo:
+                c["valore"] = testo
+            else:
+                c.pop("valore", None)
+            self._xo_cambiato()
+        else:
+            self._disegna_circuito()
+
+    def _xo_pos_etichetta(self, c):
+        g = self._xo_passo()
+        d, pp = self._xo_assi(c["rot"])
+        lato = -2.3 if c["tipo"] == "S" else -1.05
+        cx = (c["x"] + 2 * d[0] + lato * pp[0]) * g
+        cy = (c["y"] + 2 * d[1] + lato * pp[1]) * g
+        anc = "center" if pp[0] == 0 else ("w" if (lato * pp[0]) > 0 else "e")
+        return cx, cy, anc
+
+    def _xo_testo_valore(self, c):
+        if c["tipo"] == "S":
+            return "ok" if c["nome"] in self.XO_DRIVER and len(self._xo_driver_file(c["nome"])) == 2 else "ND"
+        v = c.get("valore")
+        return f"{v} {self.XO_UNITA[c['tipo']]}" if v else "ND"
+
+    def _xo_aggiorna_lista(self):
+        """COMPONENTI FILTRI: nome e valore (ND = non definito) di ogni componente."""
+        if not hasattr(self, "_xo_lista"):
+            return
+        with tema(self._tema_xo):
+            for w in self._xo_lista.winfo_children():
+                w.destroy()
+            voci = [c for c in self.circuito["comp"] if c["tipo"] != "M"]
+            ordine = {"G": 0, "L": 1, "C": 2, "R": 3, "S": 4}
+            voci.sort(key=lambda c: (ordine[c["tipo"]], c["nome"]))
+            if not voci:
+                self._etichetta(self._xo_lista, "nessun componente nel CROSSOVER", font=self.f_mono_p,
+                                fg=ARGENTO_SC).grid(row=0, column=0, sticky="w")
+                return
+            per_colonna = 5
+            for k, c in enumerate(voci):
+                riga, col = k % per_colonna, (k // per_colonna) * 2
+                self._etichetta(self._xo_lista, c["nome"], font=self.f_mono_p).grid(
+                    row=riga, column=col, sticky="w", pady=1, padx=(0 if col == 0 else 14, 6))
+                val = self._xo_testo_valore(c)
+                self._etichetta(self._xo_lista, val, font=self.f_mono_p,
+                                fg=ARGENTO_SC if val == "ND" else ORO_CHIARO).grid(
+                    row=riga, column=col + 1, sticky="w", pady=1)
 
     def _xo_elimina(self, e):
         if self._xo_strumento:
@@ -4437,6 +4564,24 @@ class App(tk.Tk):
             self.tela_schema.configure(cursor="crosshair" if self._xo_strumento else
                                        "fleur" if sotto and sotto[0] == "comp" else "")
             self._disegna_circuito()
+
+    def _xo_filigrana(self, w, h):
+        """Pezzo della filigrana della finestra che cade sotto il foglio del circuito,
+        un po' attenuato perché i fili d'oro del circuito restino ben leggibili."""
+        t = self.tela_schema
+        if w < 2 or h < 2 or not t.winfo_ismapped():
+            return None
+        x = t.winfo_rootx() - self.winfo_rootx()
+        y = t.winfo_rooty() - self.winfo_rooty()
+        W, H = self.winfo_width(), self.winfo_height()
+        chiave = (w, h, x, y, W, H)
+        if getattr(self, "_xo_fil_chiave", None) != chiave:
+            tutta = immagine_filigrana(W, H)
+            pezzo = tutta.crop((x, y, x + w, y + h))
+            fondo = Image.new("RGB", pezzo.size, NERO)
+            self._xo_fil_img = ImageTk.PhotoImage(Image.blend(fondo, pezzo, 0.7))
+            self._xo_fil_chiave = chiave
+        return self._xo_fil_img
 
     def _xo_cambiato(self):
         """Dopo ogni modifica del circuito: ridisegna e salva il passo per Ctrl+Z."""
@@ -4475,6 +4620,9 @@ class App(tk.Tk):
             g = self._xo_passo()
             w, h = t.winfo_width(), t.winfo_height()
             lw = max(1, px(1.8))
+            sfondo = self._xo_filigrana(w, h)                  # arabeschi d'oro in sottofondo
+            if sfondo is not None:
+                t.create_image(0, 0, image=sfondo, anchor="nw")
             for gx in range(1, int(w / g) + 1):              # puntini della griglia
                 for gy in range(1, int(h / g) + 1):
                     t.create_rectangle(gx * g, gy * g, gx * g + 1, gy * g + 1, fill="#1a2d50", outline="")
@@ -4493,13 +4641,12 @@ class App(tk.Tk):
                 acceso = self._xo_sotto == ("comp", i) or (self._xo_azione or ("",))[0:2] == ("sposta", i)
                 self._xo_traccia(t, c["tipo"], c["x"] * g, c["y"] * g, c["rot"], g,
                                  ORO_CHIARO if acceso else ORO_MEDIO, lw, "c")
-                if c["nome"]:
-                    d, pp = self._xo_assi(c["rot"])
-                    lato = -2.3 if c["tipo"] == "S" else -1.05
-                    cx = (c["x"] + 2 * d[0] + lato * pp[0]) * g
-                    cy = (c["y"] + 2 * d[1] + lato * pp[1]) * g
-                    anc = "center" if pp[0] == 0 else ("w" if (lato * pp[0]) > 0 else "e")
-                    t.create_text(cx, cy, text=c["nome"], fill=ORO, font=self.f_mono_p, anchor=anc)
+                if c["nome"] and not (self._xo_editor and self._xo_editor[0] == i):
+                    cx, cy, anc = self._xo_pos_etichetta(c)
+                    val = self._xo_testo_valore(c)
+                    testo = c["nome"] if c["tipo"] == "S" else f"{c['nome']}\n{val}"
+                    t.create_text(cx, cy, text=testo, fill=ORO, font=self.f_mono_p, anchor=anc,
+                                  justify="center" if anc == "center" else "left" if anc == "w" else "right")
             for (x, y) in list(conta):                       # punto a metà di un filo = nodo a T
                 for x1, y1, x2, y2 in self.circuito["fili"]:
                     if (x1 == x2 == x and min(y1, y2) < y < max(y1, y2)) or \
@@ -4516,11 +4663,16 @@ class App(tk.Tk):
             if a and a[0] == "filo" and a[2]:                  # filo che si sta tirando
                 for x1, y1, x2, y2 in self._xo_segmenti(a[1], a[2]):
                     t.create_line(x1 * g, y1 * g, x2 * g, y2 * g, fill=ORO_CHIARO, width=lw, dash=(4, 3))
+            if self._xo_editor and self._xo_editor[0] < len(self.circuito["comp"]):
+                ex, ey, anc = self._xo_pos_etichetta(self.circuito["comp"][self._xo_editor[0]])
+                t.create_window(ex, ey, window=self._xo_editor[1], anchor=anc)
+            self._xo_aggiorna_lista()
             if not self.circuito["comp"] and not self.circuito["fili"]:
                 t.create_text(w / 2, h / 2, fill=ARGENTO_SC, font=self.f_mono_p, justify="center",
                               text="clic su un simbolo a sinistra, poi clic qui per posizionarlo\n"
                                    "trascina un componente = sposta · trascina dal vuoto = filo\n"
-                                   "doppio clic = ruota · tasto destro = elimina")
+                                   "cursore sopra + R = ruota · doppio clic = valore / driver\n"
+                                   "tasto destro = elimina")
 
     def _cambia_scheda(self):
         """Mostra la pagina della scheda scelta in alto."""
