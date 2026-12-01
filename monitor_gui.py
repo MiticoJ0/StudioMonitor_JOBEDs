@@ -159,19 +159,19 @@ MAX_DRIVER = 4
 # Driver: centro (x, y, z), Ø foro, Ø flangia, spessore flangia e, se c'è,
 # camera chiusa cilindrica coassiale che attraversa la cassa da parte a parte
 # (Ø interno e spessore della parete). Valori indicativi: usare i datasheet.
-CAMPI_DRIVER = ["x", "y", "z", "foro", "flangia", "sp", "d_camera", "sp_camera", "massa"]
+CAMPI_DRIVER = ["x", "y", "z", "foro", "flangia", "sp", "d_camera", "sp_camera", "massa", "baricentro"]
 DRIVER_DEFAULT = [
     # SIG180-4: foro 145, Ø 180 mm, ~1,65 kg (peso di spedizione Dayton)
     {"tipo": "Woofer",  "x": 100, "y": 0, "z": 95,  "foro": 145, "flangia": 180, "sp": 6,
-     "camera": False, "d_camera": 150, "sp_camera": 3, "massa": 1.65},
+     "camera": False, "d_camera": 150, "sp_camera": 3, "massa": 1.65, "baricentro": 45},
     # RS100P-4: foro 77,2, Ø 98 mm, ~0,64 kg (peso di spedizione Dayton)
     {"tipo": "Mid",     "x": 100, "y": 0, "z": 235, "foro": 77.2, "flangia": 98, "sp": 5,
-     "camera": True,  "d_camera": 80,  "sp_camera": 3, "massa": 0.64},
+     "camera": True,  "d_camera": 80,  "sp_camera": 3, "massa": 0.64, "baricentro": 30},
     # TD20F-4: foro 38, Ø 65 mm, ~0,09 kg
     {"tipo": "Tweeter", "x": 100, "y": 0, "z": 315, "foro": 38, "flangia": 65, "sp": 4,
-     "camera": False, "d_camera": 42,  "sp_camera": 2, "massa": 0.09},
+     "camera": False, "d_camera": 42,  "sp_camera": 2, "massa": 0.09, "baricentro": 15},
     {"tipo": "Tweeter", "x": 150, "y": 0, "z": 60,  "foro": 38, "flangia": 65, "sp": 4,
-     "camera": False, "d_camera": 42,  "sp_camera": 2, "massa": 0.09},
+     "camera": False, "d_camera": 42,  "sp_camera": 2, "massa": 0.09, "baricentro": 15},
 ]
 N_DRIVER_DEFAULT = 3
 
@@ -189,6 +189,8 @@ def valore_driver_default(d, k):
     """Valore iniziale di un campo driver come testo ('1'/'0' per la camera)."""
     if k == "camera":
         return "1" if d[k] else "0"
+    if k == "baricentro" and k not in d:
+        return "0"
     return d[k] if k == "tipo" else f"{d[k]:g}"
 
 
@@ -2225,16 +2227,23 @@ def fattore_fori(a, b, fori, m, n, nu, vincolo, ms, N=90):
     pieno = np.ones_like(w2, dtype=bool)
     peso_D, peso_m = np.ones_like(w2), np.ones_like(w2)
     massa_driver = 0.0
+    wx, wy = np.outer(Y, X1), np.outer(Y1, X)            # pendenze: rotazione del driver
     for xc, yc, r, r_fl, M, *extra in fori:
+        db = extra[0] if extra and not isinstance(extra[0], (list, tuple)) else 0.0
+        bande = extra[-1] if extra and isinstance(extra[-1], (list, tuple)) else ()
         d2 = (x[None, :] - xc) ** 2 + (y[:, None] - yc) ** 2
         pieno &= d2 > r * r
-        for r_in, r_out, kD, km in (extra[0] if extra else ()):
+        for r_in, r_out, kD, km in bande:
             banda = (d2 > r_in * r_in) & (d2 <= r_out * r_out)
             peso_D[banda], peso_m[banda] = kD, km
         if M > 0:
             corona = (d2 > r * r) & (d2 <= r_fl * r_fl)
             if corona.any():
                 massa_driver += M * w2[corona].mean()
+                # baricentro dietro la flangia (magnete): ruotando con il pannello il
+                # driver sposta il baricentro di d·θ nel piano -> energia M d² θ²
+                if db > 0:
+                    massa_driver += M * db ** 2 * (wx[corona].mean() ** 2 + wy[corona].mean() ** 2)
             else:                                   # corona più piccola della griglia: punto più vicino
                 massa_driver += M * w2.flat[np.argmin(d2)]
     if pieno.all() and massa_driver == 0 and (peso_D == 1).all() and (peso_m == 1).all():
@@ -2317,7 +2326,7 @@ def modi_piastra_fd(a, b, D, ms, vincolo="Incastrati", dischi=(), n_modi=12, n_l
     vincolato = np.full(n, -1)
     masse_puntuali = []
     dischi_rigidi = []
-    for uc, vc, r_foro, r_fl, M in dischi:
+    for uc, vc, r_foro, r_fl, M, *resto in dischi:
         d2 = (u - uc) ** 2 + (v - vc) ** 2
         dentro = (d2 <= r_fl ** 2) & (vincolato < 0)
         if dentro.sum() < 4:
@@ -2326,7 +2335,7 @@ def modi_piastra_fd(a, b, D, ms, vincolo="Incastrati", dischi=(), n_modi=12, n_l
             continue
         vincolato[dentro] = len(dischi_rigidi)
         massa_nodi[d2 < r_foro ** 2] = 0.0                        # foro: niente piastra
-        dischi_rigidi.append((uc, vc, r_foro, r_fl, M))
+        dischi_rigidi.append((uc, vc, r_foro, r_fl, M, resto[0] if resto else 0.0))
     for i_nodo, M in masse_puntuali:
         massa_nodi[i_nodo] += M
     for uc, vc, r_foro, r_fl, M in corone:
@@ -2346,16 +2355,16 @@ def modi_piastra_fd(a, b, D, ms, vincolo="Incastrati", dischi=(), n_modi=12, n_l
     liberi = np.flatnonzero(vincolato < 0)
     T = np.zeros((n, len(liberi) + 3 * len(dischi)))
     T[liberi, np.arange(len(liberi))] = 1.0
-    for k, (uc, vc, _rf, _rfl, _M) in enumerate(dischi):
+    for k, (uc, vc, _rf, _rfl, _M, _db) in enumerate(dischi):
         idx = np.flatnonzero(vincolato == k)
         c0 = len(liberi) + 3 * k
         T[idx, c0], T[idx, c0 + 1], T[idx, c0 + 2] = 1.0, u[idx] - uc, v[idx] - vc
     Kr = T.T @ K @ T
     Mr = T.T @ (massa_nodi[:, None] * T)
-    for k, (_uc, _vc, _rf, r_fl, M) in enumerate(dischi):
+    for k, (_uc, _vc, _rf, r_fl, M, db) in enumerate(dischi):
         c0 = len(liberi) + 3 * k
         Mr[c0, c0] += M
-        I = M * r_fl ** 2 / 4
+        I = M * (r_fl ** 2 / 4 + db ** 2)      # disco + baricentro arretrato (magnete)
         Mr[c0 + 1, c0 + 1] += I
         Mr[c0 + 2, c0 + 2] += I
     # gradi di libertà senza massa (nodi dentro un foro, disco vuoto): si eliminano
@@ -2465,7 +2474,9 @@ def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None, fori_pannelli=N
             molle_faccia[f].append((d["_uv"][0], d["_uv"][1], R_in + sp_c / 2, sp_c / 2, k, m_tubo / 2))
     risultato = {}
     for nome, ((ia, ib), facce) in gruppi.items():
-        fori_per_faccia = {f: [(d["_uv"][0], d["_uv"][1], d["foro"] / 2, d["flangia"] / 2, d.get("massa", 0.0))
+        # (u, v, r foro, r flangia, massa, profondità del baricentro dietro la flangia, corone)
+        fori_per_faccia = {f: [(d["_uv"][0], d["_uv"][1], d["foro"] / 2, d["flangia"] / 2, d.get("massa", 0.0),
+                                d.get("baricentro", 0.0), ())
                                for d in drivers if d["_faccia"] == f] for f in facce}
         # le due facce si calcolano una volta sola se sono uguali (niente fori, stesso infill)
         chiave = {f: (tuple(fori_per_faccia[f]), tuple(molle_faccia[f]), tuple(sorted(custom.get(f, globali).items())),
@@ -2499,20 +2510,20 @@ def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None, fori_pannelli=N
             D, ms = rigidezza(faccia)
             prm_f, cfg_f = custom.get(faccia, globali), fori_pannelli.get(faccia, {})
             if MATERIALI[p["materiale"]]["stampabile"] and (cfg_f.get("perimetri", 0) or cfg_f.get("densita", 0)):
-                fori = [(u, v, r, rf, M, [(r0 * 1000, r1 * 1000, kD, km) for r0, r1, kD, km in bande_fori(
+                fori = [(u, v, r, rf, M, db, [(r0 * 1000, r1 * 1000, kD, km) for r0, r1, kD, km in bande_fori(
                             t / 1000, prm_f["guscio"] / 1000, p["E"] * 1e9, p["rho"], p["nu"], D, ms,
                             r / 1000, rf / 1000, cfg_f.get("perimetri", 0), cfg_f.get("densita", 0) / 100,
                             prm_f["linea"] / 1000)])
-                        for u, v, r, rf, M in fori]
+                        for u, v, r, rf, M, db, _b in fori]
             for i, (a0, a) in enumerate(campi_a):
                 for j, (b0, b) in enumerate(campi_b):
                     campo = f" campo {i + 1}·{j + 1}" if multipli else ""
                     # massa di ogni driver divisa tra i campi in proporzione alla parte
                     # di flangia che appoggia su ciascuno (un rinforzo può passarci sotto)
                     fori_campo = [((u - a0) / 1000, (v - b0) / 1000, r / 1000, rf / 1000,
-                                   M * frazione_corona(u - a0, v - b0, r, rf, a * 1000, b * 1000),
-                                   [(r0 / 1000, r1 / 1000, kD, km) for r0, r1, kD, km in (extra[0] if extra else ())])
-                                  for u, v, r, rf, M, *extra in fori]
+                                   M * frazione_corona(u - a0, v - b0, r, rf, a * 1000, b * 1000), db / 1000,
+                                   [(r0 / 1000, r1 / 1000, kD, km) for r0, r1, kD, km in bande])
+                                  for u, v, r, rf, M, db, bande in fori]
                     molle = [((u - a0) / 1000, (v - b0) / 1000, Rm / 1000, ds / 1000, k, mt)
                              for u, v, Rm, ds, k, mt in molle_faccia[faccia]
                              if -Rm < u - a0 < a * 1000 + Rm and -Rm < v - b0 < b * 1000 + Rm]
@@ -2521,11 +2532,11 @@ def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None, fori_pannelli=N
                     # i campi con una camera si calcolano sempre alle differenze finite
                     if p.get("metodo") == "Differenze finite" or molle:
                         # driver come dischi rigidi con la loro massa (solo quelli nel campo)
-                        vicini = [d[:5] for d in fori_campo if -d[3] < d[0] < a + d[3] and -d[3] < d[1] < b + d[3]]
+                        vicini = [d[:6] for d in fori_campo if -d[3] < d[0] < a + d[3] and -d[3] < d[1] < b + d[3]]
                         # disco rigido solo se la flangia sta tutta nel campo; se un
                         # rinforzo ci passa sotto, quella parte di flangia è solo massa
                         dentro = [d for d in vicini if d[3] <= d[0] <= a - d[3] and d[3] <= d[1] <= b - d[3]]
-                        corone = [d for d in vicini if d not in dentro and d[4] > 0]
+                        corone = [d[:5] for d in vicini if d not in dentro and d[4] > 0]
                         extra = " con driver rigidi" if dentro else ""
                         extra += " e camera" if molle else ""
                         metodo_txt = "FD" if p.get("metodo") == "Differenze finite" else "FD per la camera"
@@ -4056,6 +4067,10 @@ class App(tk.Tk):
         self._etichetta(riga, "mm", font=self.f_mono_p).pack(side="left", padx=(3, 8))
         Campo(riga, dv["massa"], 4, self.f_numero).pack(side="left")
         self._etichetta(riga, "kg", font=self.f_mono_p).pack(side="left", padx=(3, 0))
+        # baricentro del driver dietro il pannello (0 = sulla flangia): pesa il magnete
+        SlideVerticale(f, "Pos.rel", dv["baricentro"], 0, 100, 5, (self.f_piccolo[0], 8, "bold"),
+                       self.f_numero, "barra", " mm", larghezza=62, altezza=170).grid(
+            row=1, column=2, rowspan=6, sticky="n", padx=(10, 0))
 
         # camera chiusa: cilindro coassiale da parte a parte della cassa
         Spunta(f, "Camera chiusa", dv["camera"], self.f_etichetta).grid(
