@@ -2062,14 +2062,45 @@ def faccia_di_taglio(geo, piano, altri_piani):
     return rettangoli, colori
 
 
-def disegna_stl_driver(ax, X, Y, Z, d, tri, cam, massimo=7000):
+def semplifica_mesh(P, massimo):
+    """Riduce i triangoli raggruppando i vertici su una griglia (vertex
+    clustering): ogni gruppo diventa un vertice (la media), i triangoli che
+    collassano spariscono. La superficie resta chiusa, senza i buchi che
+    lascerebbe il prendere un triangolo ogni k."""
+    if len(P) <= massimo:
+        return P
+    V = P.reshape(-1, 3)
+    lato = max(np.ptp(V, axis=0).max(), 1e-9) / 80
+    for _giro in range(15):
+        _u, inv = np.unique(np.round(V / lato).astype(np.int64), axis=0, return_inverse=True)
+        inv = inv.ravel()
+        idx = inv.reshape(-1, 3)
+        idx = idx[(idx[:, 0] != idx[:, 1]) & (idx[:, 1] != idx[:, 2]) & (idx[:, 0] != idx[:, 2])]
+        _k, primo = np.unique(np.sort(idx, axis=1), axis=0, return_index=True)
+        idx = idx[np.sort(primo)]
+        if len(idx) <= massimo:
+            break
+        lato *= 1.25
+    medie = np.zeros((inv.max() + 1, 3))
+    np.add.at(medie, inv, V)
+    medie /= np.bincount(inv, minlength=len(medie))[:, None]
+    return medie[idx]
+
+
+_CACHE_STL = {}
+
+
+def disegna_stl_driver(ax, X, Y, Z, d, tri, cam, massimo=9000):
     """'Driver reali': il modello STL del driver al suo posto sulla cassa, con
     l'asse sulla normale della faccia, il cono verso l'esterno e la flangia
     appoggiata sul pannello (come il disco della flangia nella vista normale)."""
     f, u, v, _U, _V, _dist = faccia_driver(X, Y, Z, d["x"], d["y"], d["z"])
-    P = orienta_driver(tri - tri.reshape(-1, 3).mean(axis=0))
-    if len(P) > massimo:
-        P = P[:: int(np.ceil(len(P) / massimo))]
+    chiave = (id(tri), len(tri), massimo)            # orientare e semplificare costa: una volta sola
+    if chiave not in _CACHE_STL:
+        if len(_CACHE_STL) > 6:
+            _CACHE_STL.clear()
+        _CACHE_STL[chiave] = semplifica_mesh(orienta_driver(tri - tri.reshape(-1, 3).mean(axis=0)), massimo)
+    P = _CACHE_STL[chiave]
     # scala automatica: gli STL dei costruttori sono spesso in metri o pollici;
     # si porta il diametro del modello a quello della flangia scritto nella scheda
     diam = max(np.ptp(P[..., 0]), np.ptp(P[..., 1]))
@@ -3373,9 +3404,12 @@ def orienta_driver(P):
     e1, e2, asse = vt[0], vt[1], vt[2]                  # asse = varianza minima
     t = V @ asse
     r = np.hypot(V @ e1, V @ e2)
-    lo, hi = np.percentile(t, 12), np.percentile(t, 88)
-    r_alto = r[t >= hi].mean() if np.any(t >= hi) else 0
-    r_basso = r[t <= lo].mean() if np.any(t <= lo) else 0
+    # raggio massimo (95° percentile) nelle due estremità: davanti c'è la flangia,
+    # larga; dietro il magnete, stretto. Il massimo non risente dei tanti
+    # triangoli piccoli di cono e parapolvere vicino all'asse.
+    lo, hi = np.percentile(t, 15), np.percentile(t, 85)
+    r_alto = np.percentile(r[t >= hi], 95) if np.any(t >= hi) else 0
+    r_basso = np.percentile(r[t <= lo], 95) if np.any(t <= lo) else 0
     if r_basso > r_alto:                               # il cono sta dalla parte delle t basse
         asse, e2 = -asse, -e2
     Rm = np.vstack([e1, e2, asse])
