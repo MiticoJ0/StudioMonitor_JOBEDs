@@ -5339,6 +5339,7 @@ class App(tk.Tk):
 
     def _mouse_premuto(self, evento):
         self._pressione = (evento.x, evento.y)
+        self._tasto_premuto = evento.button
 
     def _mouse_rilasciato(self, evento):
         clic = (self._pressione is not None and
@@ -5357,6 +5358,9 @@ class App(tk.Tk):
                 self._mostra_suggerimento()
                 self._ridisegna_3d()
         elif not clic:
+            if getattr(self, "_tasto_premuto", 1) in (2, 3) and self._ultimo_disegno is not None:
+                ax = self.ax3d                         # fine spostamento: si tengono i nuovi limiti
+                self._limiti = [tuple(ax.get_xlim()), tuple(ax.get_ylim()), tuple(ax.get_zlim())]
             self._ridisegna_3d()                       # fine rotazione: riordina le facce
 
     def _mouse_mosso(self, evento):
@@ -5395,6 +5399,11 @@ class App(tk.Tk):
                                        "Tweeter": ve.get("stl_tri_TWEETER")})
         self._selezionabili = disegna_cassa(self.ax3d, geo, frozenset(self.nascosti),
                                             evidenziati, self.sezione, self._anteprima, self._limiti)
+        # mplot3d taglia tutto sul quadrato degli assi: quando la vista occupa tutto
+        # il riquadro niente taglio, così zoomando e spostando la cassa riempie lo spazio
+        intero = self.ax3d.get_position(original=True).width > 0.99
+        for artista in self.ax3d.get_children():
+            artista.set_clip_on(not intero)
         if self.modo_stampa.get() and self.ax_stampa is not None:
             self._disegna_stampa()
         self.canvas3d.draw_idle()
@@ -5410,6 +5419,8 @@ class App(tk.Tk):
         self.fig3d = Figure(figsize=(5.2, 3.6), dpi=100, facecolor=NERO)
         self.fig3d.subplots_adjust(0, 0, 1, 1)
         self.ax3d = self.fig3d.add_subplot(projection="3d")
+        # sinistro = ruota; destro o centrale = sposta (pan); lo zoom è sulla rotella
+        self.ax3d.mouse_init(rotate_btn=1, pan_btn=[2, 3], zoom_btn=[])
         self.canvas3d = FigureCanvasTkAgg(self.fig3d, master=interno)
         w = self.canvas3d.get_tk_widget()
         w.configure(bg=NERO, highlightthickness=0)
