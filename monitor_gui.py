@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 import tkinter as tk
 import tkinter.font as tkfont
+from tkinter import filedialog
 
 import numpy as np
 import matplotlib
@@ -80,6 +81,24 @@ TEMI = {
                        SFUMATURA_BORDO=["#070b10", "#14191c", "#3d3524", "#8f7848", "#d9bf80",
                                         "#8f7848", "#2c271c"],
                        TESTO_SEL="#15120c"),
+    # scheda ELETTRICA: stesso stile olografico, ma su fondo avorio; l'oro è più
+    # scuro e le scritte sono bruno scuro, così si leggono sul chiaro
+    "Avorio": dict(NERO="#fefff0", NERO_CAMPO="#f6f2dc", ORO="#3d3220", ORO_CHIARO="#1c1609",
+                   ORO_MEDIO="#a8822a", ORO_SCURO="#d8caa0", ORO_FONDO="#e6d39c",
+                   ARGENTO="#24201a", ARGENTO_SC="#8a8068", GRIGIO_DIS="#d2c9ae",
+                   SFUMATURA_BORDO=["#fefff0", "#f1e7c4", "#d9be72", "#b8912e", "#8c6a1a",
+                                    "#b8912e", "#e4d5a2"],
+                   TESTO_SEL="#1c1609"),
+}
+# colori scritti in chiaro nel codice → loro equivalente sul fondo avorio
+MAPPA_AVORIO = {
+    "#1a160b": "#f3ecd2", "#2e2817": "#e9dfbd", "#7d6528": "#b8912e", "#2a2210": "#eadcb0",
+    "#3a2e12": "#e2d4a8", "#151109": "#f4eed6", "#a8873a": "#a8822a", "#5e4b1e": "#c9b27a",
+    "#1d180c": "#f3ecd2", "#3a3220": "#e6dcbc", "#15120b": "#f7f2de", "#14110a": "#f7f2de",
+    "#5c4a1a": "#b8912e", "#2b2418": "#efe6c8", "#3d2f0c": "#f3ecd2", "#2a2418": "#efe6c8",
+    "#1c1f22": "#efe9d4", "#f4f1e8": "#2a2210", "#ffffff": "#1c1609",
+    "#c9ad6e": "#a8822a", "#f1dea6": "#7a5a12",                  # ornamenti degli angoli
+    "#3b3424": "#e8dcb2", "#54482d": "#dfcf9c", "#6b5a36": "#d6c38a",   # arabeschi
 }
 # colori scritti direttamente nei widget (tema Orokin) e il loro corrispondente olografico
 MAPPA_OLOGRAFICO = {
@@ -94,7 +113,60 @@ TEMA = "Orokin"
 
 def T(colore):
     """Colore del tema attivo per un colore scritto in chiaro nel codice."""
-    return MAPPA_OLOGRAFICO.get(colore, colore) if TEMA == "Olografico" else colore
+    if TEMA == "Olografico":
+        return MAPPA_OLOGRAFICO.get(colore, colore)
+    if TEMA == "Avorio":
+        return MAPPA_AVORIO.get(colore, colore)
+    return colore
+
+
+def holo():
+    """Stile olografico (pillole, angoli decorati, arabeschi, titoli a cerchi):
+    vale per il tema scuro e per quello avorio della scheda ELETTRICA."""
+    return TEMA in ("Olografico", "Avorio")
+
+
+_CHIAVI_TEMA = ("NERO", "NERO_CAMPO", "ORO", "ORO_CHIARO", "ORO_MEDIO", "ORO_SCURO", "ORO_FONDO",
+                "ARGENTO", "ARGENTO_SC", "GRIGIO_DIS", "SFUMATURA_BORDO", "TESTO_SEL", "TEMA")
+
+
+class tema:
+    """with tema("Avorio"): ... → per quel blocco i colori globali sono quelli del
+    tema indicato, poi tornano quelli di prima."""
+
+    def __init__(self, nome):
+        self.nome = nome
+
+    def __enter__(self):
+        g = globals()
+        self._prima = {k: g[k] for k in _CHIAVI_TEMA}
+        if self.nome != g["TEMA"]:
+            g.update(TEMI[self.nome])
+            g["TEMA"] = self.nome
+        return self
+
+    def __exit__(self, *_a):
+        globals().update(self._prima)
+        return False
+
+
+def lega_tema(classe):
+    """Ogni widget ricorda il tema con cui è nato e ridisegna sempre con quello
+    (così sulla scheda avorio i pulsanti restano avorio anche quando cambiano)."""
+    for nome, funz in list(vars(classe).items()):
+        if not callable(funz) or isinstance(funz, (staticmethod, classmethod, type)):
+            continue
+        if nome.startswith("__") and nome != "__init__":
+            continue
+
+        def avvolta(self, *a, _f=funz, **kw):
+            if "_tema" not in self.__dict__:
+                self.__dict__["_tema"] = TEMA
+            with tema(self.__dict__["_tema"]):
+                return _f(self, *a, **kw)
+        avvolta.__name__, avvolta.__doc__ = funz.__name__, funz.__doc__
+        setattr(classe, nome, avvolta)
+    return classe
 
 
 def imposta_tema(nome):
@@ -102,7 +174,7 @@ def imposta_tema(nome):
     global TEMA
     TEMA = nome if nome in TEMI else "Orokin"
     globals().update(TEMI[TEMA])
-    sans = TEMA == "Olografico"
+    sans = TEMA in ("Olografico", "Avorio")
     matplotlib.rcParams.update({
         "font.family": "sans-serif" if sans else "serif",
         "font.serif": FONT_TITOLI,
@@ -422,7 +494,7 @@ def ornamenti_angoli(img, raggio, ss=4):
     w, h = img.size
     big = img.resize((w * ss, h * ss), Image.LANCZOS)
     d = ImageDraw.Draw(big)
-    oro, chiaro = "#c9ad6e", "#f1dea6"
+    oro, chiaro = T("#c9ad6e"), T("#f1dea6")
     m = 2 * ss                                     # dentro il filo della cornice
     r = (raggio + 2) * ss
     L = (raggio + 16) * ss                          # quanto prosegue lungo i lati
@@ -478,13 +550,13 @@ _CACHE_FILIGRANA = {}
 def immagine_filigrana(W, H):
     """Arabeschi dorati dello sfondo (tema Olografico): lunghe curve a S che si
     avvolgono in spirali, molto tenui sul blu notte. Sempre uguali (seme fisso)."""
-    if (W, H) in _CACHE_FILIGRANA:
-        return _CACHE_FILIGRANA[(W, H)]
+    if (W, H, TEMA) in _CACHE_FILIGRANA:
+        return _CACHE_FILIGRANA[(W, H, TEMA)]
     ss = 2
     img = Image.new("RGB", (W * ss, H * ss), NERO)
     d = ImageDraw.Draw(img)
     rng = np.random.default_rng(11)
-    colori = ["#3b3424", "#54482d", "#6b5a36"]
+    colori = [T("#3b3424"), T("#54482d"), T("#6b5a36")]
     for k in range(9):
         # curva principale: parte da un bordo e ondeggia attraverso la finestra
         x0, y0 = rng.random() * W, rng.random() * H
@@ -507,8 +579,9 @@ def immagine_filigrana(W, H):
             sy = y[j] + r * np.sin(th[j] + verso * a + np.pi / 2) - r0 * np.sin(th[j] + np.pi / 2)
             d.line(list(zip(sx * ss, sy * ss)), fill=colore, width=ss, joint="curve")
     img = img.resize((W, H), Image.LANCZOS)
-    _CACHE_FILIGRANA.clear()
-    _CACHE_FILIGRANA[(W, H)] = img
+    if len(_CACHE_FILIGRANA) > 4:
+        _CACHE_FILIGRANA.clear()
+    _CACHE_FILIGRANA[(W, H, TEMA)] = img
     return img
 
 
@@ -519,7 +592,7 @@ def sfondo_filigrana(frame, radice):
     etichetta = tk.Label(frame, bd=0, bg=NERO, highlightthickness=0)
     etichetta.place(x=0, y=0, relwidth=1, relheight=1)
     etichetta.lower()
-    stato = {"attesa": None, "img": None}
+    stato = {"attesa": None, "img": None, "tema": TEMA}
 
     def aggiorna():
         stato["attesa"] = None
@@ -531,7 +604,8 @@ def sfondo_filigrana(frame, radice):
             return
         x = frame.winfo_rootx() - radice.winfo_rootx()
         y = frame.winfo_rooty() - radice.winfo_rooty()
-        tutta = immagine_filigrana(W, H)
+        with tema(stato["tema"]):
+            tutta = immagine_filigrana(W, H)
         stato["img"] = ImageTk.PhotoImage(tutta.crop((x, y, x + w, y + h)))
         etichetta.configure(image=stato["img"])
 
@@ -659,7 +733,7 @@ class TitoloCerchi(tk.Canvas):
             simboli = font_pil(FONT_CERCHIATI, max(6, int(round(100 * D / max(y1 - y0, 1)))), "\U0001F15C")
 
         righe = testo.split("\n")
-        if TEMA != "Olografico":                    # Orokin: maiuscole piene, spaziate, d'oro
+        if not holo():                    # Orokin: maiuscole piene, spaziate, d'oro
             fnt = font_pil(FONT_TITOLI_PIL, int(round(D * 0.95))) or sans
             traccia = D * 0.14
             larghezze = [sum(fnt.getlength(ch) + traccia for ch in r) - traccia for r in righe]
@@ -697,7 +771,7 @@ class TitoloCerchi(tk.Canvas):
         for i, riga in enumerate(righe):
             x, cy = 0, i * interlinea + D / 2
             for ch in riga:
-                if "A" <= ch.upper() <= "Z" and TEMA == "Olografico":
+                if "A" <= ch.upper() <= "Z" and holo():
                     # cerchio solo contorno e lettera chiara (come Ⓐ)
                     cx = x + D / 2
                     sp = max(1, round(D / 13))
@@ -764,7 +838,7 @@ class Cornice(tk.Canvas):
         if w < 4 or h < 4:
             return
         img = pil_arrotondata(w, h, self.raggio, self.strati, NERO)
-        if TEMA == "Olografico":
+        if holo():
             ornamenti_angoli(img, self.raggio)
         self._img = ImageTk.PhotoImage(img)
         self.delete("bordo")
@@ -902,7 +976,7 @@ class Pulsante(tk.Canvas):
         misura = tkfont.Font(root=genitore, font=font)
         self.larghezza_min = px(larghezza_min)
         # forma "esagono" (solo nel tema Olografico): pulsante importante con punte decorate
-        self.esagono = forma == "esagono" and TEMA == "Olografico"
+        self.esagono = forma == "esagono" and holo()
         self.w = max(self.larghezza_min, misura.measure(testo) + px(74 if self.esagono else 30))
         self.h = misura.metrics("linespace") + px(18 if self.esagono else 14)
         self.configure(width=self.w, height=self.h)
@@ -958,7 +1032,7 @@ class Pulsante(tk.Canvas):
             strati, fondo, testo = [T("#5e4b1e"), ORO], T("#151109"), ORO_CHIARO
         else:
             strati, fondo, testo = [T("#3a2e12"), ORO_MEDIO], NERO, ORO
-        raggio = self.h // 2 - 1 if TEMA == "Olografico" else self.raggio      # a pillola
+        raggio = self.h // 2 - 1 if holo() else self.raggio      # a pillola
         if self.esagono:
             self._img = ImageTk.PhotoImage(pil_esagono(self.w, self.h, strati, fondo))
         else:
@@ -1979,7 +2053,7 @@ def disegna_driver(ax, X, Y, Z, d, numero, cam, stile=None, sezione=None):
     if np.dot(NORMALI[f], cam) <= 1e-3:       # faccia non visibile (o vista di taglio)
         return None
     sp = d["sp"]
-    if TEMA == "Olografico":
+    if holo():
         colore_flangia = {"hover": T("#7d6528"), "sel": ORO}.get(stile, T("#2a2210"))
     else:                                          # flangia d'oro piena
         colore_flangia = {"hover": "#e6c76a", "sel": "#f3dc8c"}.get(stile, "#c39a3c")
@@ -2009,9 +2083,9 @@ def disegna_driver(ax, X, Y, Z, d, numero, cam, stile=None, sezione=None):
         disco(R_foro * 0.5, sp + 0.2, T("#c9a54e"), ORO_CHIARO, 0.9, 23)   # cupola
     else:
         disco(R_foro * 0.92, sp + 0.1, T("#14110a"), ORO_MEDIO, 0.9, 22)    # cono
-        anello(R_foro * 0.68, sp + 0.15, T("#5c4a1a") if TEMA == "Olografico" else "#c39a3c",
-               0.8 if TEMA == "Olografico" else 1.6, 23)
-        disco(R_foro * 0.26, sp + 0.2, T("#2b2418"), ORO, 0.9 if TEMA == "Olografico" else 1.6, 24)  # parapolvere
+        anello(R_foro * 0.68, sp + 0.15, T("#5c4a1a") if holo() else "#c39a3c",
+               0.8 if holo() else 1.6, 23)
+        disco(R_foro * 0.26, sp + 0.2, T("#2b2418"), ORO, 0.9 if holo() else 1.6, 24)  # parapolvere
 
     # numero del driver accanto alla flangia, per riconoscerlo nelle linguette
     p = cerchio_su_faccia(f, u, v, R_fl * 1.12, sp, X, Y, Z, n=8)[1]
@@ -2372,7 +2446,7 @@ def disegna_spettro(ax, fc1, fc2, modi):
         H = ((r / Q) / np.sqrt((1 - r ** 2) ** 2 + (r / Q) ** 2)).sum(axis=1)   # passa-banda: 0 lontano dal modo
         H = 0.7 * H / H.max()
         colore = COLORI_MODI.get(gruppo) or COLORI_ALTRI[gruppo]
-        if TEMA == "Olografico":
+        if holo():
             ax.fill_between(fx, 0, H, color=colore, alpha=0.14, lw=0)
         ax.plot(fx, H, color=colore, lw=1.3, alpha=0.9)
     for x0, x1, nome in [(20, fc1, "WOOFER"), (fc1, fc2, "MEDIO"), (fc2, 20000, "TWEETER")]:
@@ -3049,6 +3123,24 @@ def modi_vicini_ai_crossover(modi, crossover):
     return righe
 
 
+for _classe in (BarraStato, TitoloCerchi, Cornice, Campo, Linguetta, Spunta, Pulsante, CuboVista,
+               SferaColori, SceltaQuadretti, CellaValore, SlideOrizzontale, SlideVerticale):
+    lega_tema(_classe)
+
+
+# Parametri Thiele-Small mostrati per ogni driver nella scheda ELETTRICA
+CAMPI_TS = [("Fs", "Hz"), ("Qts", ""), ("Qes", ""), ("Qms", ""), ("Vas", "L"), ("Re", "Ω"),
+            ("Le", "mH"), ("Sd", "cm²"), ("Mms", "g"), ("Cms", "mm/N"), ("BL", "T·m"), ("Xmax", "mm")]
+# valori di partenza dalle schede Dayton (vuoto = da inserire)
+TS_DEFAULT = {
+    "Woofer": {"Fs": 40.5, "Qts": 0.38, "Qes": 0.41, "Qms": 5.19, "Re": 3.7, "Le": 0.47, "Sd": 143,
+               "Mms": 19.2, "Cms": 0.81},
+    "Midwoofer": {"Fs": 84.8, "Qts": 0.54, "Qes": 0.67, "Qms": 2.67, "Vas": 1.86, "Re": 3.0, "Le": 0.26,
+                  "Cms": 0.95, "Xmax": 4},
+    "Tweeter": {},
+}
+
+
 class App(tk.Tk):
     def __init__(self, ripristino=None):
         super().__init__()
@@ -3067,7 +3159,7 @@ class App(tk.Tk):
         ft = primo_font_disponibile(self, FONT_TITOLI)
         fn = primo_font_disponibile(self, FONT_NUMERI)
         fm = primo_font_disponibile(self, FONT_TESTO)
-        if TEMA == "Olografico":                    # tutto senza grazie, come nel mockup
+        if holo():                    # tutto senza grazie, come nel mockup
             ft = fm = primo_font_disponibile(self, FONT_SANS)
         self.f_etichetta = (fm, 11, "bold")
         self.f_mono_p = (fm, 9, "bold")
@@ -3076,7 +3168,7 @@ class App(tk.Tk):
         self.f_risultato = (fn, 12, "bold")
         self.f_pulsante = (ft, 10, "bold")
         self.f_piccolo = (ft, 9, "bold")
-        if TEMA == "Olografico":                    # tratto più leggero
+        if holo():                    # tratto più leggero
             self.f_etichetta, self.f_mono_p = (fm, 11), (fm, 9)
             self.f_numero, self.f_pulsante, self.f_piccolo = (fn, 11), (ft, 10), (ft, 9)
 
@@ -3208,7 +3300,7 @@ class App(tk.Tk):
     # ---------------------------------------------------- mattoncini grafici
     def _frame(self, genitore, **kw):
         f = tk.Frame(genitore, bg=NERO, **kw)
-        if TEMA == "Olografico":
+        if holo():
             # arabeschi dietro ai contenitori fuori dai riquadri (dentro restano lisci)
             w, dentro = genitore, False
             while w is not None:
@@ -3248,8 +3340,10 @@ class App(tk.Tk):
         principale = self._frame(self)
         principale.pack(fill="both", expand=True, padx=14, pady=(10, 14))
         self._pagina_meccanica = principale
-        # scheda ELETTRICA: per ora una pagina vuota (crossover, risposta, ... arriveranno qui)
-        self._pagina_elettrica = self._frame(self)
+        # scheda ELETTRICA: fondo avorio, stesso stile; per ora solo l'interfaccia
+        with tema("Avorio"):
+            self._pagina_elettrica = self._frame(self)
+            self._costruisci_elettrica(self._pagina_elettrica)
         principale.columnconfigure(0, weight=2, uniform="col")
         principale.columnconfigure(1, weight=1, uniform="col")
         principale.rowconfigure(0, weight=1)
@@ -3267,7 +3361,7 @@ class App(tk.Tk):
         Pulsante(basso, "ESPORTA STL", self.f_pulsante, stato="disabled", forma="esagono").pack(side="right")
         Pulsante(basso, "ESPORTA MODI", self.f_pulsante, comando=self._esporta_modi,
                  forma="esagono").pack(side="right", padx=8)
-        if TEMA == "Olografico":                    # arabeschi dorati negli spazi tra i riquadri
+        if holo():                    # arabeschi dorati negli spazi tra i riquadri
             sfondo_filigrana(self, self)            # gli altri contenitori la mettono in _frame
 
     def _mostra_guide(self, visibile):
@@ -3279,11 +3373,243 @@ class App(tk.Tk):
             self._riquadro_guide.grid_remove()
             self._blocco_centro.columnconfigure(1, weight=0, uniform="")
 
+    # ================================================== scheda ELETTRICA
+    def _costruisci_elettrica(self, pagina):
+        """Interfaccia della scheda elettrica (come lo schizzo): risposta in
+        frequenza e crossover a sinistra, i tre driver con parametri T/S e file
+        FRD/ZMA a destra; sotto cassa, componenti dei filtri e modelli STL.
+        Per ora è solo grafica: le funzioni arrivano dopo."""
+        self.ve = {}                                   # variabili della scheda elettrica
+        corpo = self._frame(pagina)
+        corpo.pack(fill="both", expand=True, padx=14, pady=(10, 14))
+        corpo.columnconfigure(0, weight=1, uniform="el")
+        corpo.columnconfigure(1, weight=1, uniform="el")
+        corpo.columnconfigure(2, weight=2, uniform="el")
+        corpo.rowconfigure(0, weight=3)
+        corpo.rowconfigure(1, weight=2)
+
+        # --- risposta in frequenza
+        c = Cornice(corpo, raggio=14, margine=4)
+        c.grid(row=0, column=0, columnspan=2, sticky="nsew", padx=(0, 8), pady=(0, 8))
+        TitoloCerchi(c.interno, "RISPOSTA IN FREQUENZA", self.f_titolo, 18).pack(anchor="w", pady=(0, 4))
+        self.fig_el = Figure(figsize=(4.5, 2.0), dpi=100, facecolor=NERO)
+        ax = self.fig_el.add_subplot(111)
+        self.ax_el = ax
+        self._stile_grafico_el(ax)
+        self.canvas_el = FigureCanvasTkAgg(self.fig_el, master=c.interno)
+        self.canvas_el.get_tk_widget().configure(bg=NERO, highlightthickness=0)
+        self.canvas_el.get_tk_widget().pack(fill="both", expand=True)
+
+        # --- crossover (schema)
+        c = Cornice(corpo, raggio=14, margine=4)
+        c.grid(row=1, column=0, columnspan=2, sticky="nsew", padx=(0, 8), pady=(0, 8))
+        TitoloCerchi(c.interno, "CROSSOVER", self.f_titolo, 18).pack(anchor="w", pady=(0, 4))
+        self.tela_schema = tk.Canvas(c.interno, bg=NERO, highlightthickness=0, bd=0,
+                                     width=px(300), height=px(150))
+        self.tela_schema.pack(fill="both", expand=True)
+        tema_schema = TEMA
+        self.tela_schema.bind("<Configure>", lambda e: self._disegna_schema(e, tema_schema))
+
+        # --- driver: parametri T/S e file FRD / ZMA
+        c = Cornice(corpo, raggio=14, margine=4)
+        c.grid(row=0, column=2, rowspan=2, sticky="nsew", pady=(0, 8))
+        TitoloCerchi(c.interno, "DRIVER", self.f_titolo, 18).pack(anchor="w", pady=(0, 6))
+        for i, nome in enumerate(("Woofer", "Midwoofer", "Tweeter"), start=1):
+            self._sezione_driver_el(c.interno, i, nome)
+
+        # --- sotto: cassa, componenti, modelli STL
+        c = Cornice(corpo, raggio=12, margine=3)
+        c.grid(row=2, column=0, sticky="nsew", padx=(0, 8))
+        f = c.interno
+        TitoloCerchi(f, "CASSA", self.f_titolo, 15).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
+        for r, (nome, unita) in enumerate([("Qtc", ""), ("Volume", "L"), ("Qa", ""), ("Ql", ""),
+                                           ("Fb", "Hz")], start=1):
+            self._etichetta(f, nome, font=self.f_mono_p).grid(row=r, column=0, sticky="w", pady=2)
+            self.ve["cassa_" + nome] = tk.StringVar(value="—")
+            CellaValore(f, self.ve["cassa_" + nome], self.f_numero, 70).grid(row=r, column=1, padx=(8, 4), pady=2)
+            self._etichetta(f, unita, font=self.f_mono_p).grid(row=r, column=2, sticky="w")
+
+        c = Cornice(corpo, raggio=12, margine=3)
+        c.grid(row=2, column=1, sticky="nsew", padx=(0, 8))
+        f = c.interno
+        TitoloCerchi(f, "COMPONENTI\nFILTRI", self.f_titolo, 15).grid(row=0, column=0, columnspan=3,
+                                                                        sticky="w", pady=(0, 6))
+        for r, (nome, unita) in enumerate([("Induttori", "mH"), ("Resistenze", "Ω"),
+                                           ("Condensatori", "µF")], start=1):
+            self._etichetta(f, nome, font=self.f_mono_p).grid(row=r, column=0, sticky="w", pady=4)
+            self.ve["comp_" + nome] = tk.StringVar(value="—")
+            CellaValore(f, self.ve["comp_" + nome], self.f_numero, 70).grid(row=r, column=1, padx=(8, 4), pady=4)
+            self._etichetta(f, unita, font=self.f_mono_p).grid(row=r, column=2, sticky="w")
+
+        c = Cornice(corpo, raggio=12, margine=3)
+        c.grid(row=2, column=2, sticky="nsew")
+        f = c.interno
+        TitoloCerchi(f, "DRIVERS", self.f_titolo, 15).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
+        self.anteprime_stl = {}
+        for j, (nome, tipo) in enumerate([("WOOFER", "woofer"), ("MID", "medio"), ("TWEETER", "tweeter")]):
+            f.columnconfigure(j, weight=1)
+            col = self._frame(f)
+            col.grid(row=1, column=j, sticky="nsew", padx=6)
+            self._etichetta(col, nome, font=self.f_etichetta).pack()
+            Pulsante(col, "CARICA STL", self.f_piccolo, 96, comando=lambda n=nome: self._carica_stl(n)).pack(pady=(4, 6))
+            riq = Cornice(col, raggio=10, margine=2)
+            riq.pack(fill="both", expand=True)
+            tela = tk.Canvas(riq.interno, bg=NERO, highlightthickness=0, bd=0, width=px(130), height=px(100))
+            tela.pack(fill="both", expand=True)
+            tema_t = TEMA
+            tela.bind("<Configure>", lambda e, t=tipo, tt=tema_t: self._icona_driver(e.widget, t, tt))
+            self.anteprime_stl[nome] = tela
+
+    def _stile_grafico_el(self, ax):
+        """Grafico della risposta: assi su fondo avorio, griglia dorata leggera."""
+        ax.clear()
+        ax.set_facecolor(T("#f4f1e8") if False else "#fbf9ea")
+        for lato in ax.spines.values():
+            lato.set_color(ORO_MEDIO)
+        ax.set_xscale("log")
+        ax.set_xlim(20, 20000)
+        ax.set_ylim(60, 100)
+        ax.set_xticks([20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000])
+        ax.set_xticklabels(["20", "50", "100", "200", "500", "1k", "2k", "5k", "10k", "20k"])
+        ax.tick_params(colors=ARGENTO_SC, labelsize=8)
+        ax.grid(True, which="major", color=ORO_SCURO, lw=0.6)
+        ax.grid(True, which="minor", axis="x", color=ORO_SCURO, lw=0.3, alpha=0.6)
+        ax.set_ylabel("dB", color=ORO, fontsize=9)
+        ax.set_xlabel("Hz", color=ORO, fontsize=9)
+        ax.text(0.5, 0.5, "carica i file FRD dei driver", transform=ax.transAxes, ha="center", va="center",
+                color=ARGENTO_SC, fontsize=10)
+        self.fig_el.subplots_adjust(left=0.07, right=0.98, top=0.95, bottom=0.18)
+
+    def _sezione_driver_el(self, genitore, n, nome):
+        """Un driver: titolo, parametri T/S in griglia, a destra i file FRD e ZMA."""
+        sez = self._frame(genitore)
+        sez.pack(fill="x", pady=(4, 10))
+        sez.columnconfigure(1, weight=1)
+        tk.Label(sez, text=f"DRIVER {n} · {nome.upper()}", bg=NERO, fg=ORO_CHIARO,
+                 font=self.f_etichetta).grid(row=0, column=0, sticky="w")
+        griglia = self._frame(sez)
+        griglia.grid(row=1, column=0, sticky="w", pady=(4, 0))
+        for k, (par, unita) in enumerate(CAMPI_TS):
+            r, cc = divmod(k, 4)
+            chiave = f"{nome}_{par}"
+            val = TS_DEFAULT.get(nome, {}).get(par)
+            self.ve[chiave] = tk.StringVar(value="" if val is None else f"{val:g}")
+            self._etichetta(griglia, par, font=self.f_mono_p).grid(row=r, column=3 * cc, sticky="e",
+                                                                   padx=(8 if cc else 0, 4), pady=2)
+            Campo(griglia, self.ve[chiave], 5, self.f_numero).grid(row=r, column=3 * cc + 1, pady=2)
+            self._etichetta(griglia, unita, font=self.f_mono_p, fg=ARGENTO_SC).grid(row=r, column=3 * cc + 2,
+                                                                                   sticky="w", padx=(3, 0))
+        file_f = self._frame(sez)
+        file_f.grid(row=0, column=2, rowspan=2, sticky="ne", padx=(14, 0))
+        riga = self._frame(file_f)
+        riga.pack(anchor="e")
+        self._etichetta(riga, "CARICA", font=self.f_mono_p).pack(side="left", padx=(0, 6))
+        for tipo in ("FRD", "ZMA"):
+            self.ve[f"{nome}_{tipo}"] = tk.StringVar(value="nessun file")
+            Pulsante(riga, tipo, self.f_piccolo, 52,
+                     comando=lambda t=tipo: self._carica_file_driver(nome, t)).pack(side="left", padx=(0, 4))
+        for tipo in ("FRD", "ZMA"):
+            r = self._frame(file_f)
+            r.pack(anchor="w", pady=(4, 0))
+            self._etichetta(r, f"{tipo}:", font=self.f_mono_p).pack(side="left")
+            tk.Label(r, textvariable=self.ve[f"{nome}_{tipo}"], bg=NERO, fg=ARGENTO_SC, font=self.f_mono_p,
+                     width=18, anchor="w").pack(side="left", padx=(6, 0))
+
+    def _carica_file_driver(self, nome, tipo):
+        """Sceglie il file FRD (risposta) o ZMA (impedenza) di un driver.
+        Per ora ne ricorda solo il nome: la lettura arriva con le funzioni."""
+        percorso = filedialog.askopenfilename(
+            title=f"{tipo} – {nome}", filetypes=[(f"File {tipo}", f"*.{tipo.lower()}"), ("Tutti i file", "*.*")])
+        if percorso:
+            self.ve[f"{nome}_{tipo}"].set(Path(percorso).name)
+            self.ve[f"{nome}_{tipo}_percorso"] = percorso
+
+    def _carica_stl(self, nome):
+        """Sceglie il modello STL di un driver (anteprima in arrivo)."""
+        percorso = filedialog.askopenfilename(title=f"STL – {nome}",
+                                              filetypes=[("Modelli STL", "*.stl"), ("Tutti i file", "*.*")])
+        if percorso:
+            self.ve[f"stl_{nome}"] = percorso
+            tela = self.anteprime_stl[nome]
+            tela.delete("nome")
+            tela.create_text(tela.winfo_width() / 2, tela.winfo_height() - px(8), text=Path(percorso).name,
+                             fill=ARGENTO_SC, font=self.f_mono_p, tags="nome")
+
+    def _icona_driver(self, tela, tipo, nome_tema):
+        """Disegno segnaposto del driver nel riquadro STL (cerchi concentrici)."""
+        with tema(nome_tema):
+            tela.delete("icona")
+            w, h = tela.winfo_width(), tela.winfo_height()
+            cx, cy = w / 2, h / 2 - px(4)
+            R = min(w, h) * (0.38 if tipo == "woofer" else 0.32 if tipo == "medio" else 0.24)
+            for fr, col, lw in ((1.0, ORO_MEDIO, 2), (0.78, ORO_SCURO, 1), (0.55, ORO_MEDIO, 1),
+                                (0.22, ORO, 1)):
+                r = R * fr
+                tela.create_oval(cx - r, cy - r, cx + r, cy + r, outline=col, width=px(lw), tags="icona")
+            tela.create_text(cx, cy + R + px(10), text="anteprima STL", fill=ARGENTO_SC,
+                             font=self.f_mono_p, tags="icona")
+
+    def _disegna_schema(self, e, nome_tema):
+        """Schema segnaposto del crossover: generatore, induttanza in serie,
+        condensatore verso massa e altoparlante (come nello schizzo)."""
+        with tema(nome_tema):
+            t = e.widget
+            t.delete("all")
+            w, h = e.width, e.height
+            lw = max(1, px(2))
+            col = ORO_MEDIO
+            y = h * 0.35
+            x0, x1 = w * 0.12, w * 0.82
+            terra = h * 0.82
+
+            def massa(x, yb):
+                t.create_line(x, yb, x, yb + px(6), fill=col, width=lw)
+                for k, l in enumerate((10, 6, 2)):
+                    t.create_line(x - px(l), yb + px(6 + 4 * k), x + px(l), yb + px(6 + 4 * k), fill=col, width=lw)
+            # generatore
+            r = px(16)
+            t.create_oval(x0 - r, y + px(18) - r, x0 + r, y + px(18) + r, outline=col, width=lw)
+            xs = np.linspace(x0 - r * 0.6, x0 + r * 0.6, 20)
+            t.create_line(*np.ravel(np.column_stack([xs, y + px(18) - np.sin((xs - x0) / r * np.pi * 1.6) * r * 0.35])),
+                          fill=col, width=lw, smooth=True)
+            t.create_line(x0, y + px(18) - r, x0, y, x0 + w * 0.1, y, fill=col, width=lw)
+            t.create_line(x0, y + px(18) + r, x0, terra, fill=col, width=lw)
+            massa(x0, terra)
+            # induttanza: archi in serie
+            xa, xb = x0 + w * 0.1, x0 + w * 0.32
+            n = 5
+            passo = (xb - xa) / n
+            for k in range(n):
+                t.create_arc(xa + k * passo, y - passo / 2, xa + (k + 1) * passo, y + passo / 2, start=0, extent=180,
+                             style="arc", outline=col, width=lw)
+            t.create_text((xa + xb) / 2, y - passo, text="L", fill=ORO, font=self.f_mono_p)
+            xc = x0 + w * 0.45
+            t.create_line(xb, y, x1 - w * 0.06, y, fill=col, width=lw)
+            # condensatore verso massa
+            t.create_line(xc, y, xc, y + h * 0.18, fill=col, width=lw)
+            for dy in (0, px(7)):
+                t.create_line(xc - px(14), y + h * 0.18 + dy, xc + px(14), y + h * 0.18 + dy, fill=col, width=lw)
+            t.create_line(xc, y + h * 0.18 + px(7), xc, terra, fill=col, width=lw)
+            massa(xc, terra)
+            t.create_text(xc + px(24), y + h * 0.18 + px(4), text="C", fill=ORO, font=self.f_mono_p)
+            # altoparlante
+            xs0 = x1 - w * 0.06
+            t.create_line(xs0, y, xs0, y + px(10), fill=col, width=lw)
+            t.create_rectangle(xs0 - px(7), y + px(10), xs0 + px(7), y + px(30), outline=col, width=lw)
+            t.create_polygon(xs0 + px(7), y + px(10), xs0 + px(22), y - px(2), xs0 + px(22), y + px(42),
+                             xs0 + px(7), y + px(30), outline=col, fill="", width=lw)
+            for k in range(3):
+                rr = px(10 + 7 * k)
+                t.create_arc(xs0 + px(22) - rr, y + px(20) - rr, xs0 + px(22) + rr, y + px(20) + rr,
+                             start=-40, extent=80, style="arc", outline=col, width=lw)
+            t.create_line(xs0, y + px(30), xs0, terra, fill=col, width=lw)
+            massa(xs0, terra)
+
     def _cambia_scheda(self):
         """Mostra la pagina della scheda scelta in alto."""
         if self.scheda.get() == "Elettrica":
             self._pagina_meccanica.pack_forget()
-            self._pagina_elettrica.pack(fill="both", expand=True, padx=14, pady=(10, 14))
+            self._pagina_elettrica.pack(fill="both", expand=True)
         else:
             self._pagina_elettrica.pack_forget()
             self._pagina_meccanica.pack(fill="both", expand=True, padx=14, pady=(10, 14))
@@ -3292,7 +3618,7 @@ class App(tk.Tk):
     def _barra_superiore(self):
         barra = self._frame(self)
         barra.pack(fill="x", padx=14, pady=(10, 8))
-        TitoloCerchi(barra, "CONFIGURAZIONE", self.f_titolo, 22 if TEMA == "Olografico" else 24).pack(side="left", padx=(4, 12))
+        TitoloCerchi(barra, "CONFIGURAZIONE", self.f_titolo, 22 if holo() else 24).pack(side="left", padx=(4, 12))
         # schede come i fogli di Excel, nello stile dei tasti materiale (PETG):
         # ELETTRICA (per ora vuota) e MECCANICA (tutta la pagina della cassa)
         self.scheda = tk.StringVar(value="Meccanica")
@@ -3903,7 +4229,7 @@ class App(tk.Tk):
         cv = self._variabili_custom(faccia)
         piccolo = self.f_piccolo
         TitoloCerchi(f, NOMI_FACCE[faccia].upper().replace(" ", "\n", 1), self.f_titolo,
-                     13 if TEMA == "Olografico" else 15).grid(
+                     13 if holo() else 15).grid(
             row=0, column=0, columnspan=2, sticky="w")
         Spunta(f, "Custom infill", cv["attivo"], self.f_etichetta).grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(6, 4))
@@ -4694,7 +5020,7 @@ class App(tk.Tk):
         # intestazione: titolo + numero di driver (− n +)
         testa = self._frame(f)
         testa.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
-        TitoloCerchi(testa, "DRIVER", self.f_titolo, 20 if TEMA == "Olografico" else 21).pack(side="left")
+        TitoloCerchi(testa, "DRIVER", self.f_titolo, 20 if holo() else 21).pack(side="left")
         Pulsante(testa, "+", self.f_pulsante, 30, comando=lambda: self._cambia_numero_driver(+1),
                  stato="normal" if self.n_driver.get() < MAX_DRIVER else "disabled").pack(side="right")
         tk.Label(testa, text=str(self.n_driver.get()), bg=NERO, fg=ARGENTO,
@@ -4902,7 +5228,7 @@ class App(tk.Tk):
         cornice_ris.grid(row=3, column=0, sticky="w", padx=0, pady=(10, 0))
         ris = self._frame(cornice_ris.interno)       # un po' di aria tra tabella e bordo dorato
         ris.pack(padx=(10, 12), pady=(2, 8))
-        TitoloCerchi(ris, "MODI NATURALI", self.f_titolo, 20 if TEMA == "Olografico" else 22).grid(
+        TitoloCerchi(ris, "MODI NATURALI", self.f_titolo, 20 if holo() else 22).grid(
             row=0, column=0, columnspan=4, sticky="w", pady=(0, 4))
         # quanti modi calcolare per gruppo: 5, 10 o 20 (si ricalcola subito)
         scelta = self._frame(ris)
