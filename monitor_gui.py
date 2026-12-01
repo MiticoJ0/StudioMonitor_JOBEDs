@@ -4543,6 +4543,24 @@ class App(tk.Tk):
     def _scegli_colore_cassa(self, colore):
         self.colore_cassa.set(colore)
 
+    def _apri_sfera(self):
+        """Sfera grande sopra tutto, nello stesso punto dell'icona (senza uscire dal riquadro)."""
+        g = self.sfera_grande
+        genitore = g.master
+        larg = g.winfo_reqwidth()
+        cx = genitore.winfo_width() + self._pos_sfera["x"]
+        cx = min(cx, genitore.winfo_width() - px(6) - larg / 2)
+        g.place(x=cx, y=self._pos_sfera["y"], anchor="n")
+        tk.Misc.lift(g)
+
+    def _chiudi_sfera(self, e):
+        g = getattr(self, "sfera_grande", None)
+        if g is None or not g.winfo_ismapped():
+            return
+        if e is not None and e.widget in (g, self.sfera):
+            return
+        g.place_forget()
+
     def _controlla_tema(self):
         """Bianco/Nero cambia solo il colore della cassa: si ricorda la scelta, niente riavvio."""
         scrivi_impostazioni(colore=self.colore.get())
@@ -4773,7 +4791,7 @@ class App(tk.Tk):
         ferma clic, tastiera e rotella. Restano liberi la vista 3D, i suoi
         pulsanti di visione e il pulsante Driver reali."""
         liberi = {str(self.canvas3d.get_tk_widget()), str(self.p_reali), str(self.scritta_colore),
-                  str(self.cubo), str(self.sfera), str(self.riquadro_stampa), str(self.testo_stampa)}
+                  str(self.cubo), str(self.sfera), str(self.sfera_grande), str(self.riquadro_stampa), str(self.testo_stampa)}
         if not getattr(self, "_blocco_definito", False):
             for ev in ("<Button>", "<ButtonRelease>", "<B1-Motion>", "<Key>", "<MouseWheel>",
                        "<Double-Button-1>", "<Enter>"):
@@ -5401,9 +5419,17 @@ class App(tk.Tk):
         self.cubo.place(relx=1.0, x=px(-10), y=px(10), anchor="ne")
         # sfera dei colori sotto ⌂ ISO, larga quanto la scritta
         larghezza_iso = tkfont.Font(root=self, font=(self.f_titolo[0], 8, "bold")).measure("⌂ ISO")
-        self.sfera = SferaColori(interno, int(1.6 * max(18, larghezza_iso)), self._scegli_colore_cassa)
-        self.sfera.place(relx=1.0, x=px(-10) - self.cubo.winfo_reqwidth() / 2, y=px(12) + self.cubo.winfo_reqheight(),
-                         anchor="n")
+        # icona piccola: clic = si apre la sfera grande (3,2×) per scegliere con calma;
+        # clic altrove = si richiude. Tasto destro sull'icona = colore del tema.
+        base = max(18, larghezza_iso)
+        self.sfera = SferaColori(interno, base,
+                                 lambda c: self._apri_sfera() if c else self._scegli_colore_cassa(""))
+        self._pos_sfera = dict(relx=1.0, x=px(-10) - self.cubo.winfo_reqwidth() / 2,
+                               y=px(12) + self.cubo.winfo_reqheight(), anchor="n")
+        self.sfera.place(**self._pos_sfera)
+        self.sfera_grande = SferaColori(interno, int(3.2 * base), self._scegli_colore_cassa)
+        self.winfo_toplevel().bind("<Button-1>", self._chiudi_sfera, add="+")
+        self.winfo_toplevel().bind("<Escape>", lambda e: self._chiudi_sfera(None), add="+")
         # cursori dei fori del pannello scelto (compaiono con SELEZIONA, 2 cm sotto ⌂ ISO)
         self.slide_densita = SlideVerticale(interno, "Densità\nnei fori", self.var_densita_fori, 0, 90, 5,
                                             (self.f_piccolo[0], 8, "bold"), self.f_numero, "barra", " %")
