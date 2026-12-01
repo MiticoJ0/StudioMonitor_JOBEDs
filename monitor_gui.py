@@ -3324,18 +3324,42 @@ def leggi_stl(percorso, massimo=200000):
     return tri
 
 
-def immagine_stl(tri, w, h, sfondo, colore, elev=22, azim=-55, ss=2):
+def orienta_driver(P):
+    """Ruota i triangoli di un driver in modo che il suo asse sia z e il cono
+    guardi verso +z, comunque sia orientato l'STL. L'asse è la direzione in cui
+    il pezzo è più corto (un altoparlante è più largo che profondo); il davanti è
+    l'estremità dove i punti stanno più lontani dall'asse (flangia e cono), il
+    dietro quella stretta (magnete)."""
+    V = P.reshape(-1, 3)
+    _u, _s, vt = np.linalg.svd(V - V.mean(axis=0), full_matrices=False)
+    e1, e2, asse = vt[0], vt[1], vt[2]                  # asse = varianza minima
+    t = V @ asse
+    r = np.hypot(V @ e1, V @ e2)
+    lo, hi = np.percentile(t, 12), np.percentile(t, 88)
+    r_alto = r[t >= hi].mean() if np.any(t >= hi) else 0
+    r_basso = r[t <= lo].mean() if np.any(t <= lo) else 0
+    if r_basso > r_alto:                               # il cono sta dalla parte delle t basse
+        asse, e2 = -asse, -e2
+    Rm = np.vstack([e1, e2, asse])
+    if np.linalg.det(Rm) < 0:
+        Rm[0] = -Rm[0]
+    return P @ Rm.T
+
+
+def immagine_stl(tri, w, h, sfondo, colore, ss=2):
     """Anteprima ombreggiata di un STL (vista assonometrica, algoritmo del pittore)."""
     W, H = max(w, 2) * ss, max(h, 2) * ss
     img = Image.new("RGB", (W, H), sfondo)
     if tri is None or len(tri) == 0:
         return img.resize((max(w, 2), max(h, 2)))
-    e, a = np.radians(elev), np.radians(azim)
-    # base della vista: x a destra, y in alto, z verso chi guarda
-    vz = np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
-    vx = np.array([-np.sin(a), np.cos(a), 0.0])
-    vy = np.cross(vz, vx)
     P = tri - tri.reshape(-1, 3).mean(axis=0)
+    P = orienta_driver(P)                         # asse del driver su +z, cono verso chi guarda
+    # vista di tre quarti dal davanti: un po' da destra e dall'alto
+    vz = np.array([0.30, 0.38, 0.875])
+    vz /= np.linalg.norm(vz)
+    vx = np.cross([0.0, 1.0, 0.0], vz)
+    vx /= np.linalg.norm(vx)
+    vy = np.cross(vz, vx)
     X, Y, Z = P @ vx, P @ vy, P @ vz
     span = max(np.ptp(X), np.ptp(Y), 1e-9)
     scala = 0.86 * min(W, H) / span
@@ -3702,8 +3726,7 @@ class App(tk.Tk):
             f.columnconfigure(j, weight=1)
             col = self._frame(f)
             col.grid(row=1, column=j, sticky="nsew", padx=6)
-            self._etichetta(col, nome, font=self.f_etichetta).pack()
-            Pulsante(col, "CARICA STL", self.f_piccolo, 96, comando=lambda n=nome: self._carica_stl(n)).pack(pady=(4, 6))
+            self._etichetta(col, nome, font=self.f_etichetta).pack(pady=(0, 6))
             riq = Cornice(col, raggio=10, margine=2)
             riq.pack(fill="both", expand=True)
             tela = tk.Canvas(riq.interno, bg=NERO, highlightthickness=0, bd=0, width=px(130), height=px(100))
@@ -3762,8 +3785,10 @@ class App(tk.Tk):
             Campo(griglia, self.ve[chiave], 5, self.f_numero).grid(row=r, column=3 * cc + 1, pady=1)
             self._etichetta(griglia, unita, font=self.f_mono_p, fg=ARGENTO_SC).grid(row=r, column=3 * cc + 2,
                                                                                    sticky="w", padx=(3, 0))
-        file_f = self._frame(sez)
-        file_f.grid(row=0, column=2, rowspan=2, sticky="ne", padx=(14, 0))
+        sez.columnconfigure(1, weight=0)
+        sez.columnconfigure(3, weight=1)
+        file_f = self._frame(sez)                     # subito dopo la tabella dei T/S
+        file_f.grid(row=1, column=1, sticky="nw", padx=(22, 0), pady=(4, 0))
         riga = self._frame(file_f)
         riga.pack(anchor="e")
         self._etichetta(riga, "CARICA", font=self.f_mono_p).pack(side="left", padx=(0, 6))
@@ -3773,6 +3798,18 @@ class App(tk.Tk):
                      comando=lambda t=tipo: self._carica_file_driver(nome, t)).pack(side="left", padx=(0, 4))
         for par, _u in CAMPI_TS:
             self.ve[f"{nome}_{par}"].trace_add("write", lambda *_: self._programma_elettrica())
+        # ancora a destra: il modello STL del driver (anteprima nel riquadro DRIVERS in basso)
+        chiave_stl = {"Woofer": "WOOFER", "Midwoofer": "MID", "Tweeter": "TWEETER"}[nome]
+        stl_f = self._frame(sez)
+        stl_f.grid(row=1, column=2, sticky="nw", padx=(22, 0), pady=(4, 0))
+        Pulsante(stl_f, "CARICA STL", self.f_piccolo, 96,
+                 comando=lambda k=chiave_stl: self._carica_stl(k)).pack(anchor="w")
+        self.ve[f"stl_nome_{chiave_stl}"] = tk.StringVar(value="nessun file")
+        r_stl = self._frame(stl_f)
+        r_stl.pack(anchor="w", pady=(6, 0))
+        self._etichetta(r_stl, "STL:", font=self.f_mono_p).pack(side="left")
+        tk.Label(r_stl, textvariable=self.ve[f"stl_nome_{chiave_stl}"], bg=NERO, fg=ARGENTO_SC,
+                 font=self.f_mono_p, width=16, anchor="w").pack(side="left", padx=(6, 0))
         for tipo in ("FRD", "ZMA"):
             r = self._frame(file_f)
             r.pack(anchor="w", pady=(4, 0))
@@ -4026,6 +4063,8 @@ class App(tk.Tk):
             return
         self.ve[f"stl_{nome}"] = percorso
         self.ve[f"stl_tri_{nome}"] = tri
+        if f"stl_nome_{nome}" in self.ve:
+            self.ve[f"stl_nome_{nome}"].set(Path(percorso).name)
         self._anteprima_stl(nome, None, "Oltremare")
 
     def _anteprima_stl(self, nome, tipo, nome_tema):
