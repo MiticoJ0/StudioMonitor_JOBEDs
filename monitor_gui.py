@@ -3772,45 +3772,37 @@ class App(tk.Tk):
         sez.columnconfigure(1, weight=0)
         sez.columnconfigure(3, weight=1)
         file_f = self._frame(sez)                     # subito dopo la tabella dei T/S
-        file_f.grid(row=1, column=1, sticky="nw", padx=(10, 0), pady=(4, 0))
-        riga = self._frame(file_f)
-        riga.pack(anchor="e")
-        self._etichetta(riga, "CARICA", font=self.f_mono_p).pack(side="left", padx=(0, 6))
-        for tipo in ("FRD", "ZMA"):
+        file_f.grid(row=1, column=1, sticky="nw", padx=(12, 0), pady=(4, 0))
+        for tipo in ("FRD", "ZMA"):                   # pulsante + nome del file caricato
             self.ve[f"{nome}_{tipo}"] = tk.StringVar(value="nessun file")
-            Pulsante(riga, tipo, self.f_piccolo, 52,
-                     comando=lambda t=tipo: self._carica_file_driver(nome, t)).pack(side="left", padx=(0, 4))
+            r = self._frame(file_f)
+            r.pack(anchor="w", pady=(0, 6))
+            Pulsante(r, tipo, self.f_piccolo, 52,
+                     comando=lambda t=tipo: self._carica_file_driver(nome, t)).pack(side="left")
+            tk.Label(r, textvariable=self.ve[f"{nome}_{tipo}"], bg=NERO, fg=ARGENTO_SC, font=self.f_mono_p,
+                     width=14, anchor="w").pack(side="left", padx=(6, 0))
         for par, _u in CAMPI_TS:
             self.ve[f"{nome}_{par}"].trace_add("write", lambda *_: self._programma_elettrica())
-        # ancora a destra: il modello STL del driver (anteprima nel riquadro DRIVERS in basso)
+        # icona del driver: mostra l'STL in 3D; clic = scegli il file, al passaggio si scurisce
         chiave_stl = {"Woofer": "WOOFER", "Midwoofer": "MID", "Tweeter": "TWEETER"}[nome]
-        stl_f = self._frame(sez)
-        stl_f.grid(row=1, column=2, sticky="nw", padx=(12, 0), pady=(4, 0))
-        Pulsante(stl_f, "CARICA STL", self.f_piccolo, 96,
-                 comando=lambda k=chiave_stl: self._carica_stl(k)).pack(anchor="w")
-        self.ve[f"stl_nome_{chiave_stl}"] = tk.StringVar(value="nessun file")
-        r_stl = self._frame(stl_f)
-        r_stl.pack(anchor="w", pady=(6, 0))
-        self._etichetta(r_stl, "STL:", font=self.f_mono_p).pack(side="left")
-        tk.Label(r_stl, textvariable=self.ve[f"stl_nome_{chiave_stl}"], bg=NERO, fg=ARGENTO_SC,
-                 font=self.f_mono_p, width=10, anchor="w").pack(side="left", padx=(5, 0))
-        # anteprima del modello, sulla stessa riga del driver
+        self.ve[f"stl_nome_{chiave_stl}"] = tk.StringVar(value="")
         riq = Cornice(sez, raggio=10, margine=2)
-        riq.grid(row=0, column=3, rowspan=2, sticky="nsew", padx=(10, 0))
-        sez.columnconfigure(3, weight=1, minsize=px(124))
-        tela = tk.Canvas(riq.interno, bg=NERO, highlightthickness=0, bd=0, width=px(104), height=px(96))
+        riq.grid(row=0, column=2, rowspan=2, sticky="nsew", padx=(10, 0))
+        sez.columnconfigure(2, weight=1, minsize=px(124))
+        sez.columnconfigure(3, weight=0)
+        tela = tk.Canvas(riq.interno, bg=NERO, highlightthickness=0, bd=0, width=px(104), height=px(96),
+                         cursor="hand2")
         tela.pack(fill="both", expand=True)
         tipo_icona = {"Woofer": "woofer", "Midwoofer": "medio", "Tweeter": "tweeter"}[nome]
         tema_t = TEMA
         tela.bind("<Configure>", lambda e, k=chiave_stl, t=tipo_icona, tt=tema_t: self._anteprima_stl(k, t, tt))
+        tela.bind("<Enter>", lambda e: e.widget.create_rectangle(
+            0, 0, e.widget.winfo_width(), e.widget.winfo_height(), fill="#000000", stipple="gray25",
+            outline="", tags="ombra"))
+        tela.bind("<Leave>", lambda e: e.widget.delete("ombra"))
+        tela.bind("<Button-1>", lambda e, k=chiave_stl: self._carica_stl(k))
         self.anteprime_stl[chiave_stl] = tela
         self._tendine[nome]["stl"] = riq
-        for tipo in ("FRD", "ZMA"):
-            r = self._frame(file_f)
-            r.pack(anchor="w", pady=(4, 0))
-            self._etichetta(r, f"{tipo}:", font=self.f_mono_p).pack(side="left")
-            tk.Label(r, textvariable=self.ve[f"{nome}_{tipo}"], bg=NERO, fg=ARGENTO_SC, font=self.f_mono_p,
-                     width=12, anchor="w").pack(side="left", padx=(5, 0))
 
     def _carica_file_driver(self, nome, tipo):
         """Sceglie il file FRD (risposta) o ZMA (impedenza) di un driver.
@@ -4091,7 +4083,7 @@ class App(tk.Tk):
                                 (0.22, ORO, 1)):
                 r = R * fr
                 tela.create_oval(cx - r, cy - r, cx + r, cy + r, outline=col, width=px(lw), tags="icona")
-            tela.create_text(cx, cy + R + px(10), text="anteprima STL", fill=ARGENTO_SC,
+            tela.create_text(cx, cy + R + px(10), text="carica STL", fill=ARGENTO_SC,
                              font=self.f_mono_p, tags="icona")
 
     def _disegna_schema(self, e, nome_tema):
