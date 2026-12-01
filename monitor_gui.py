@@ -1122,6 +1122,71 @@ class CellaValore(tk.Canvas):
                          fill=self.colore or (ORO_CHIARO if self.grassetto else ARGENTO))
 
 
+class SlideOrizzontale(tk.Canvas):
+    """Cursore orizzontale a pista dorata: valore intero 0..massimo. Clic,
+    trascinamento, rotella e frecce lo spostano di un passo."""
+
+    def __init__(self, genitore, variabile, larghezza, massimo=5, altezza=22):
+        super().__init__(genitore, width=larghezza, height=altezza, bg=NERO, highlightthickness=0, bd=0,
+                         cursor="hand2")
+        self.var, self.massimo, self.w, self.h = variabile, massimo, larghezza, altezza
+        self._traccia = variabile.trace_add("write", lambda *_: self._ridisegna())
+        self.bind("<Destroy>", lambda _e: self._stacca(), add="+")
+        self.bind("<Button-1>", self._da_mouse)
+        self.bind("<B1-Motion>", self._da_mouse)
+        self.bind("<MouseWheel>", lambda e: self._imposta(self._valore() + (-1 if e.delta > 0 else 1)))
+        self.bind("<Button-4>", lambda _e: self._imposta(self._valore() - 1))
+        self.bind("<Button-5>", lambda _e: self._imposta(self._valore() + 1))
+        self._ridisegna()
+
+    def _stacca(self):
+        try:
+            self.var.trace_remove("write", self._traccia)
+        except tk.TclError:
+            pass
+
+    def imposta_massimo(self, massimo):
+        if massimo != self.massimo:
+            self.massimo = max(1, massimo)
+            if self._valore() > self.massimo:
+                self.var.set(self.massimo)
+            self._ridisegna()
+
+    def _valore(self):
+        try:
+            return int(self.var.get())
+        except (tk.TclError, ValueError):
+            return 0
+
+    def _imposta(self, v):
+        v = int(min(max(round(v), 0), self.massimo))
+        if v != self._valore():
+            self.var.set(v)
+
+    def _geometria(self):
+        """Pista da x0 a x1 e larghezza del cursore (proporzionale alla parte visibile)."""
+        largo = max((self.w - 4) * 5 / (self.massimo + 5), 24)
+        return 2, self.w - 2, largo
+
+    def _da_mouse(self, e):
+        x0, x1, largo = self._geometria()
+        frazione = (e.x - x0 - largo / 2) / max(x1 - x0 - largo, 1)
+        self._imposta(frazione * self.massimo)
+
+    def _ridisegna(self):
+        self.delete("all")
+        x0, x1, largo = self._geometria()
+        ym = self.h / 2
+        self.create_line(x0, ym, x1, ym, fill=ORO_SCURO, width=3, capstyle="round")
+        for k in range(self.massimo + 1):           # una tacca per ogni posizione
+            xk = x0 + largo / 2 + k * (x1 - x0 - largo) / max(self.massimo, 1)
+            self.create_line(xk, ym - 4, xk, ym + 4, fill=ORO_SCURO)
+        xa = x0 + self._valore() / max(self.massimo, 1) * (x1 - x0 - largo)
+        self.create_rectangle(xa, ym - 6, xa + largo, ym + 6, outline=ORO_CHIARO, width=1,
+                              fill=T("#f4f1e8"))
+        self.create_text(xa + largo / 2, ym, text="◂ ▸", fill=NERO, font=("TkDefaultFont", 7))
+
+
 class SlideVerticale(tk.Canvas):
     """Cursore verticale in stile Orokin. Due aspetti:
     "barra":    riempimento dorato dal basso fino al valore (min..max a passi);
@@ -2242,11 +2307,6 @@ def disegna_spettro(ax, fc1, fc2, modi):
     for fc in (fc1, fc2):
         ax.axvline(fc, color=ORO_MEDIO, lw=5, alpha=0.35)
         ax.axvline(fc, color=ORO_CHIARO, lw=1.4)
-    # etichette a distanza fissa in punti dal bordo, indipendente dall'altezza del grafico
-    ax.annotate("1'", (fc1, 1), xycoords=("data", "axes fraction"), xytext=(0, 4),
-                textcoords="offset points", ha="center", va="bottom", fontsize=11, color=ORO_CHIARO)
-    ax.annotate("2'", (fc2, 1), xycoords=("data", "axes fraction"), xytext=(0, 4),
-                textcoords="offset points", ha="center", va="bottom", fontsize=11, color=ORO_CHIARO)
 
     # pannelli in alto, aria interna in basso, porta reflex su tutta l'altezza
     fasce = {"Aria interna": (0.05, 0.38), "Porta reflex": (0.0, 1.0)}
@@ -2731,7 +2791,7 @@ def campi_pannello(L, t, rinforzi, asse, cateto=0.0):
     return [c for c in campi if c[1] > 1e-3]
 
 
-def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None, fori_pannelli=None):
+def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None, fori_pannelli=None, n_modi=5):
     """Tutti i modi della cassa. p: parametri della GUI (mm, GPa, kg/m³);
     rinforzi: lista dei rinforzi validi; drivers: driver validi (per i fori). Restituisce dizionario con le liste
     di (f, descrizione) per gruppo, ordinate per frequenza."""
@@ -2869,13 +2929,14 @@ def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None, fori_pannelli=N
                         metodo_txt = ("FD" if p.get("metodo") == "Differenze finite" else
                                       "FD, pareti reali" if pareti_reali else
                                       "FD per la camera" if molle else "FD per il rinforzo")
-                        for f, k in modi_piastra_fd(a, b, D, ms, p["vincolo"], dentro, molle=molle,
-                                                    corone=corone, linee=linee, bordi=bordi):
+                        for f, k in modi_piastra_fd(a, b, D, ms, p["vincolo"], dentro, n_modi=max(12, n_modi + 4),
+                                                    molle=molle, corone=corone, linee=linee, bordi=bordi):
                             f = corregge_taglio(f, D, ms, S)
                             modi.append((f, f"{etichetta_faccia}{campo}{extra} ({metodo_txt}, modo {k}) "
                                             f"{a * 1000:.0f}×{b * 1000:.0f} mm"))
                         continue
-                    for f, m, n in modi_piastra(a, b, D, ms, p["nu"], p["vincolo"]):
+                    for f, m, n in modi_piastra(a, b, D, ms, p["nu"], p["vincolo"],
+                                                n_max=5 if n_modi <= 5 else 7):
                         if fori_campo:
                             f *= fattore_fori(a, b, fori_campo, m, n, p["nu"], p["vincolo"], ms)
                         f = corregge_taglio(f, D, ms, S)
@@ -2949,6 +3010,9 @@ class App(tk.Tk):
         self.risultati = {k: tk.StringVar(value="—") for k in list(COLORI_MODI) + list(COLORI_ALTRI)}
         self.risultati_n = {k: [tk.StringVar(value="") for _ in range(4)]
                             for k in list(COLORI_MODI) + list(COLORI_ALTRI)}
+        self.n_modi = tk.StringVar(value="5")      # quanti modi per gruppo: 5, 10 o 20
+        self.scorri_modi = tk.IntVar(value=0)     # primo modo mostrato nella tabella
+        self._distinti = {}
         self.vincolo = tk.StringVar(value=VINCOLI[0])
         self.metodo = tk.StringVar(value=METODI[0])
         self.avvisi_crossover = tk.StringVar(value="")
@@ -4662,8 +4726,6 @@ class App(tk.Tk):
         self._etichetta(riga, "/", font=self.f_mono_p).pack(side="left", padx=3)
         self._entry(riga, "porta_l", 3).pack(side="left")
         self._etichetta(riga, "mm", font=self.f_mono_p).pack(side="left", padx=(4, 0))
-        self._etichetta(box, "Bordi", font=self.f_mono_p).grid(row=1, column=0, sticky="w")
-        self._ciclico(box, self.vincolo, VINCOLI).grid(row=1, column=1, sticky="w", padx=(6, 0), pady=3)
 
         cornice = Cornice(f)
         interno = cornice.interno
@@ -4679,9 +4741,13 @@ class App(tk.Tk):
         # al ridimensionamento ridisegna, così gli angoli restano circolari
         self.canvasf.mpl_connect("resize_event", lambda _e: self._ridisegna_spettro())
         # menu a tendina del metodo di calcolo dei modi dei pannelli
-        self.p_metodo = Pulsante(interno, f"Metodo: {self.metodo.get()}  ▾", self.f_piccolo, 0,
+        testa_sp = self._frame(interno)               # bordi dei pannelli e metodo, in alto a sinistra
+        testa_sp.place(x=6, y=4)
+        self._etichetta(testa_sp, "Bordi", font=self.f_mono_p).pack(side="left", padx=(2, 6))
+        self._ciclico(testa_sp, self.vincolo, VINCOLI).pack(side="left")
+        self.p_metodo = Pulsante(testa_sp, f"Metodo: {self.metodo.get()}  ▾", self.f_piccolo, 0,
                                  comando=self._menu_metodo)
-        self.p_metodo.place(x=6, y=4)
+        self.p_metodo.pack(side="left", padx=(10, 0))
         self.metodo.trace_add("write", lambda *_: self.p_metodo.imposta_testo(f"Metodo: {self.metodo.get()}  ▾"))
         # ricalcolo forzato di modi, spettro e risultati (svuota anche le cache)
         # si accende quando i parametri sono cambiati e i modi mostrati sono vecchi
@@ -4692,28 +4758,70 @@ class App(tk.Tk):
         # tabella dei modi dentro una cornice d'oro con gli angoli decorati
         cornice_ris = Cornice(f, raggio=12, margine=6, adatta=True)
         cornice_ris.grid(row=3, column=0, sticky="w", padx=0, pady=(10, 0))
-        ris = cornice_ris.interno
+        ris = self._frame(cornice_ris.interno)       # un po' di aria tra tabella e bordo dorato
+        ris.pack(padx=(10, 12), pady=(2, 8))
         TitoloCerchi(ris, "MODI NATURALI", self.f_titolo, 20 if TEMA == "Olografico" else 22).grid(
-            row=0, column=0, columnspan=8, sticky="w", pady=(0, 4))
-        # tabella: per ogni gruppo i primi 5 modi in caselle con il bordo d'oro
+            row=0, column=0, columnspan=4, sticky="w", pady=(0, 4))
+        # quanti modi calcolare per gruppo: 5, 10 o 20 (si ricalcola subito)
+        scelta = self._frame(ris)
+        scelta.grid(row=0, column=4, columnspan=4, sticky="e", pady=(0, 4))
+        for i, n in enumerate(("5", "10", "20")):
+            Pulsante(scelta, n, self.f_piccolo, 40, variabile=self.n_modi, valore=n).pack(
+                side="left", padx=(0 if i == 0 else 5, 0))
+        self.n_modi.trace_add("write", lambda *_: (self.scorri_modi.set(0), self._ricalcola()))
+        # tabella: per ogni gruppo 5 modi alla volta in caselle con il bordo d'oro
         colori = dict(COLORI_MODI, **COLORI_ALTRI)
-        for i, testa in enumerate(["1°", "2°", "3°", "4°", "5°"]):
-            tk.Label(ris, text=testa, bg=NERO, fg=ARGENTO_SC, font=self.f_mono_p).grid(
-                row=1, column=2 + i, pady=(0, 2))
+        self._teste_modi = []
+        for i in range(5):
+            lab = tk.Label(ris, text=f"{i + 1}°", bg=NERO, fg=ARGENTO_SC, font=self.f_mono_p)
+            lab.grid(row=1, column=2 + i, pady=(0, 2))
+            self._teste_modi.append(lab)
         tk.Label(ris, text="Hz", bg=NERO, fg=ARGENTO_SC, font=self.f_mono_p).grid(row=1, column=7, padx=(4, 0))
+        self._celle_modi = {}
         for r, gruppo in enumerate(colori, start=2):
             tk.Label(ris, text="◆", bg=NERO, fg=colori[gruppo]).grid(row=r, column=0, sticky="w")
             self._etichetta(ris, gruppo).grid(row=r, column=1, sticky="w", padx=(6, 10))
-            CellaValore(ris, self.risultati[gruppo], (self.f_numero[0], 11, "bold"), 62,
-                        grassetto=True).grid(row=r, column=2, padx=2, pady=2)
+            celle = [CellaValore(ris, self.risultati[gruppo], (self.f_numero[0], 11, "bold"), 62, grassetto=True)]
             for i in range(0 if gruppo == "Porta reflex" else 4):      # la porta ha un solo accordo
-                CellaValore(ris, self.risultati_n[gruppo][i], self.f_numero, 62).grid(
-                    row=r, column=3 + i, padx=2, pady=2)
+                celle.append(CellaValore(ris, self.risultati_n[gruppo][i], self.f_numero, 62))
+            for i, c in enumerate(celle):
+                c.grid(row=r, column=2 + i, padx=2, pady=2)
+            self._celle_modi[gruppo] = celle
         r = len(colori) + 2
+        # cursore orizzontale per scorrere i modi (solo con 10 o 20)
+        self.slide_modi = SlideOrizzontale(ris, self.scorri_modi, 5 * 62 + 4 * 4)
+        self.slide_modi.grid(row=r, column=2, columnspan=5, pady=(4, 2))
+        self.slide_modi.grid_remove()
+        self.scorri_modi.trace_add("write", lambda *_: self._mostra_modi())
+        r += 1
         self._etichetta(ris, "Volume interno").grid(row=r, column=1, sticky="w", padx=(6, 10), pady=(6, 0))
         CellaValore(ris, self.volume, (self.f_numero[0], 11, "bold"), 62, grassetto=True).grid(
             row=r, column=2, padx=2, pady=(6, 0))
         self._etichetta(ris, "L").grid(row=r, column=3, sticky="w", padx=(6, 0), pady=(6, 0))
+
+    def _mostra_modi(self):
+        """Riempie le 5 colonne della tabella partendo dal modo scelto con il cursore."""
+        try:
+            n = int(self.n_modi.get())
+            k0 = int(self.scorri_modi.get())
+        except (ValueError, tk.TclError):
+            n, k0 = 5, 0
+        k0 = max(0, min(k0, n - 5))
+        if n > 5:
+            self.slide_modi.imposta_massimo(n - 5)
+            self.slide_modi.grid()
+        else:
+            self.slide_modi.grid_remove()
+        for i, lab in enumerate(self._teste_modi):
+            lab.configure(text=f"{k0 + i + 1}°")
+        for gruppo, celle in self._celle_modi.items():
+            lista = self._distinti.get(gruppo, [])
+            for i, cella in enumerate(celle):
+                k = k0 + i
+                testo = str(lista[k]) if k < len(lista) and k < n else ("—" if k == 0 else "")
+                cella.grassetto = k == 0                     # in grassetto solo il 1° modo
+                cella.font = (self.f_numero[0], 11, "bold") if k == 0 else self.f_numero
+                cella.var.set(testo)
 
     # ---------------------------------------------------------- aggiornamento
     def _programma_aggiornamento(self):
@@ -4912,7 +5020,7 @@ class App(tk.Tk):
         self._modi_vecchi.set("")
         # modi naturali: pannelli (sandwich, divisi dai rinforzi), aria interna, porta
         self._ultimi_modi = calcola_modi(p, rinforzi, vol_l, [d for _n, d in drivers], custom,
-                                         self.fori_pannelli)
+                                         self.fori_pannelli, n_modi=int(self.n_modi.get()))
         self.modi = {g: [f for f, _d in lista] for g, lista in self._ultimi_modi.items()}
         for gruppo, lista in self._ultimi_modi.items():
             # primi 5 modi distinti (stesse frequenze di facce o campi uguali contate una volta)
@@ -4920,11 +5028,10 @@ class App(tk.Tk):
             for f, _d in lista:
                 if not distinti or round(f) != distinti[-1]:
                     distinti.append(round(f))
-                if len(distinti) == 5:
+                if len(distinti) == int(self.n_modi.get()):
                     break
-            self.risultati[gruppo].set(f"{distinti[0]}" if distinti else "—")
-            for i in range(4):
-                self.risultati_n[gruppo][i].set(str(distinti[i + 1]) if i + 1 < len(distinti) else "")
+            self._distinti[gruppo] = distinti
+        self._mostra_modi()
         self.avvisi_crossover.set("\n".join(modi_vicini_ai_crossover(self._ultimi_modi, [p["fc1"], p["fc2"]])))
         if self.pannello_scelto:
             self.after_idle(self._disegna_pannello)
