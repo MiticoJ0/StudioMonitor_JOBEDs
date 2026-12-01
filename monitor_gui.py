@@ -2106,7 +2106,12 @@ def disegna_spettro(ax, fc1, fc2, modi):
 #  - pannelli divisi in campi dai rinforzi (linee di appoggio)
 # ----------------------------------------------------------------------------
 C_ARIA = 343.0                      # velocità del suono nell'aria [m/s]
-VINCOLI = ["Incastrati", "Appoggiati"]
+VINCOLI = ["Pareti reali", "Incastrati", "Appoggiati"]
+# "Pareti reali": i bordi esterni sono incastri ELASTICI. La parete accanto (stesso
+# spessore, campata L nella direzione della profondità del pannello) resiste alla
+# rotazione con k = 3 D_adiacente / L (trave con l'altro estremo appoggiato).
+# I bordi sui rinforzi interni restano appoggi. Si calcola alle differenze finite.
+K_PARETE = 3.0
 METODI = ["Rayleigh", "Differenze finite"]
 COLORI_ALTRI = {"Aria interna": "#b388ff", "Porta reflex": "#ffb74d"}
 
@@ -2268,7 +2273,7 @@ _CACHE_FD = {}
 
 
 def modi_piastra_fd(a, b, D, ms, vincolo="Incastrati", dischi=(), n_modi=12, n_lato=30, molle=(),
-                    corone=(), linee=()):
+                    corone=(), linee=(), bordi=None, driver_rigidi=False):
     """Modi di una piastra rettangolare a × b [m] con differenze finite.
     Equazione di Kirchhoff  D ∇⁴w = ω² m'' w  su griglia regolare: stencil a 13
     punti del bilaplaciano; bordo con w = 0 e nodo fantasma speculare (incastro:
@@ -2287,12 +2292,21 @@ def modi_piastra_fd(a, b, D, ms, vincolo="Incastrati", dischi=(), n_modi=12, n_l
     linee: rinforzi intagliati attorno ai driver, lista di (asse 0=u/1=v, coordinata,
     mezzo spessore) [m]: i nodi sulla linea sono fermi (w = 0) tranne dove c'è la
     flangia di un driver, dove il rinforzo non tocca il pannello.
+    bordi: vincolo di ciascun lato (u = 0, u = a, v = 0, v = b): "Incastrati",
+    "Appoggiati" oppure un numero k [N·m/rad per m] = incastro elastico (pareti
+    vere che ruotano un po'): con w = 0 sul bordo e momento D w'' = k θ il nodo
+    fantasma vale w₋₁ = r w₁, r = (k h - 2D) / (k h + 2D) (r = -1 appoggio, +1 incastro).
+    driver_rigidi=False: il driver NON irrigidisce la flangia (come un cestello
+    avvitato, o una Point Mass "deformable" di Ansys): la sua massa M segue il moto
+    medio dell'anello della flangia e la sua inerzia M (r²/4 + d²) la rotazione media
+    dell'anello (d = baricentro dietro la flangia). True: disco rigido (vecchio modello).
     Restituisce lista ordinata di (f [Hz], numero del modo)."""
     chiave = (round(a, 5), round(b, 5), round(D, 6), round(ms, 6), vincolo,
               tuple(tuple(round(x, 5) for x in d) for d in dischi), n_modi, n_lato,
               tuple(tuple(round(x, 6) for x in m) for m in molle),
               tuple(tuple(round(x, 6) for x in c) for c in corone),
-              tuple(tuple(round(x, 6) for x in l) for l in linee))
+              tuple(tuple(round(x, 6) for x in l) for l in linee),
+              tuple(bordi) if bordi else None, driver_rigidi)
     if chiave in _CACHE_FD:
         return _CACHE_FD[chiave]
     nx = max(8, int(round(n_lato * a / max(a, b))))
@@ -2300,19 +2314,27 @@ def modi_piastra_fd(a, b, D, ms, vincolo="Incastrati", dischi=(), n_modi=12, n_l
     hx, hy = a / nx, b / ny
     Ni, Nj = nx - 1, ny - 1
     n = Ni * Nj
-    segno = 1.0 if vincolo == "Incastrati" else -1.0
+    def fattore(tipo, h):
+        if tipo is None:
+            tipo = vincolo
+        if tipo == "Incastrati":
+            return 1.0
+        if isinstance(tipo, (int, float)):
+            return (tipo * h - 2 * D) / (tipo * h + 2 * D)
+        return -1.0
+    fu0, fu1, fv0, fv1 = [fattore(tb, hx if q < 2 else hy) for q, tb in enumerate(bordi or (None,) * 4)]
 
     def nodo(i, j):
         """Indice e fattore del nodo (i, j), con bordi (w = 0) e nodi fantasma."""
         f = 1.0
         if i == -1:
-            i, f = 1, f * segno
+            i, f = 1, f * fu0
         elif i == nx + 1:
-            i, f = nx - 1, f * segno
+            i, f = nx - 1, f * fu1
         if j == -1:
-            j, f = 1, f * segno
+            j, f = 1, f * fv0
         elif j == ny + 1:
-            j, f = ny - 1, f * segno
+            j, f = ny - 1, f * fv1
         if i <= 0 or i >= nx or j <= 0 or j >= ny:
             return None
         return (i - 1) * Nj + (j - 1), f
@@ -2340,8 +2362,28 @@ def modi_piastra_fd(a, b, D, ms, vincolo="Incastrati", dischi=(), n_modi=12, n_l
     vincolato = np.full(n, -1)
     masse_puntuali = []
     dischi_rigidi = []
+    M_extra = None
+    tutti_i_driver = list(dischi)
     for uc, vc, r_foro, r_fl, M, *resto in dischi:
         d2 = (u - uc) ** 2 + (v - vc) ** 2
+        if not driver_rigidi:
+            # driver "appeso" all'anello della flangia (come un RBE3): massa sul moto
+            # medio dell'anello, inerzia sulla sua rotazione media; il pannello resta flessibile
+            massa_nodi[d2 < r_foro ** 2] = 0.0
+            idx = np.flatnonzero((d2 >= r_foro ** 2) & (d2 <= r_fl ** 2))
+            if len(idx) < 3:
+                masse_puntuali.append((int(np.argmin(d2)), M))
+                continue
+            db = resto[0] if resto else 0.0
+            media = np.full(len(idx), 1.0 / len(idx))
+            du, dv = u[idx] - uc, v[idx] - vc
+            gu = du / (du @ du) if du @ du > 0 else np.zeros_like(du)      # pendenza media (minimi quadrati)
+            gv = dv / (dv @ dv) if dv @ dv > 0 else np.zeros_like(dv)
+            I = M * (r_fl ** 2 / 4 + db ** 2)
+            if M_extra is None:
+                M_extra = np.zeros((n, n))
+            M_extra[np.ix_(idx, idx)] += M * np.outer(media, media) + I * (np.outer(gu, gu) + np.outer(gv, gv))
+            continue
         dentro = (d2 <= r_fl ** 2) & (vincolato < 0)
         if dentro.sum() < 4:
             # disco più piccolo della maglia: solo massa sul nodo più vicino
@@ -2369,7 +2411,7 @@ def modi_piastra_fd(a, b, D, ms, vincolo="Incastrati", dischi=(), n_modi=12, n_l
     # rinforzi intagliati: appoggio lungo la loro linea, interrotto sotto le flange
     if linee:
         sotto_flange = np.zeros(n, dtype=bool)
-        for uc, vc, _rf, r_fl, *_ in list(dischi) + list(corone):
+        for uc, vc, _rf, r_fl, *_ in tutti_i_driver + list(corone):
             sotto_flange |= (u - uc) ** 2 + (v - vc) ** 2 <= (r_fl * 1.03) ** 2
         for asse, c, mezzo in linee:
             coord, h = (u, hx) if asse == 0 else (v, hy)
@@ -2384,6 +2426,8 @@ def modi_piastra_fd(a, b, D, ms, vincolo="Incastrati", dischi=(), n_modi=12, n_l
         T[idx, c0], T[idx, c0 + 1], T[idx, c0 + 2] = 1.0, u[idx] - uc, v[idx] - vc
     Kr = T.T @ K @ T
     Mr = T.T @ (massa_nodi[:, None] * T)
+    if M_extra is not None:
+        Mr += T.T @ M_extra @ T
     for k, (_uc, _vc, _rf, r_fl, M, db) in enumerate(dischi):
         c0 = len(liberi) + 3 * k
         Mr[c0, c0] += M
@@ -2495,8 +2539,16 @@ def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None, fori_pannelli=N
         m_tubo = p["rho"] * A_t * L / 1000
         for f in (d["_faccia"], opposta[d["_faccia"]]):
             molle_faccia[f].append((d["_uv"][0], d["_uv"][1], R_in + sp_c / 2, sp_c / 2, k, m_tubo / 2))
+    # pareti reali: rigidezza alla rotazione che le pareti vicine danno ai bordi
+    pareti_reali = p["vincolo"] == "Pareti reali"
+    facce_asse = {0: ("sx", "dx"), 1: ("fronte", "retro"), 2: ("sotto", "sopra")}
+    D_faccia = {f: rigidezza(f)[0] for fs in facce_asse.values() for f in fs}
     risultato = {}
     for nome, ((ia, ib), facce) in gruppi.items():
+        a_n = 3 - ia - ib                                  # asse normale ai pannelli del gruppo
+        L_adiacente = (dim[a_n] - 2 * t) / 1000             # campata delle pareti che li toccano
+        k_bordo = {q: K_PARETE * np.mean([D_faccia[f] for f in facce_asse[q]]) / L_adiacente
+                   for q in (ia, ib)}
         # (u, v, r foro, r flangia, massa, profondità del baricentro dietro la flangia, corone)
         fori_per_faccia = {f: [(d["_uv"][0], d["_uv"][1], d["foro"] / 2, d["flangia"] / 2, d.get("massa", 0.0),
                                 d.get("baricentro", 0.0), ())
@@ -2542,6 +2594,13 @@ def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None, fori_pannelli=N
             for i, (a0, a) in enumerate(campi_a):
                 for j, (b0, b) in enumerate(campi_b):
                     campo = f" campo {i + 1}·{j + 1}" if multipli else ""
+                    # bordi del campo: pareti esterne elastiche, linee dei rinforzi appoggiate
+                    bordi = None
+                    if pareti_reali:
+                        bordi = (k_bordo[ia] if i == 0 else "Appoggiati",
+                                 k_bordo[ia] if i == len(campi_a) - 1 else "Appoggiati",
+                                 k_bordo[ib] if j == 0 else "Appoggiati",
+                                 k_bordo[ib] if j == len(campi_b) - 1 else "Appoggiati")
                     # massa di ogni driver divisa tra i campi in proporzione alla parte
                     # di flangia che appoggia su ciascuno (un rinforzo può passarci sotto)
                     fori_campo = [((u - a0) / 1000, (v - b0) / 1000, r / 1000, rf / 1000,
@@ -2561,20 +2620,21 @@ def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None, fori_pannelli=N
                             linee.append((0, (rf["c"] - a0) / 1000, rf["sp"] / 2000))
                         elif rf["k"] == ib and b0 < rf["c"] < b0 + b * 1000:
                             linee.append((1, (rf["c"] - b0) / 1000, rf["sp"] / 2000))
-                    if p.get("metodo") == "Differenze finite" or molle or linee:
-                        # driver come dischi rigidi con la loro massa (solo quelli nel campo)
+                    if p.get("metodo") == "Differenze finite" or molle or linee or pareti_reali:
+                        # driver appesi alla flangia (massa e inerzia, flangia flessibile)
                         vicini = [d[:6] for d in fori_campo if -d[3] < d[0] < a + d[3] and -d[3] < d[1] < b + d[3]]
                         # disco rigido solo se la flangia sta tutta nel campo; se un
                         # rinforzo ci passa sotto, quella parte di flangia è solo massa
                         dentro = [d for d in vicini if d[3] <= d[0] <= a - d[3] and d[3] <= d[1] <= b - d[3]]
                         corone = [d[:5] for d in vicini if d not in dentro and d[4] > 0]
-                        extra = " con driver rigidi" if dentro else ""
+                        extra = " con driver" if dentro else ""
                         extra += " e camera" if molle else ""
                         extra += " e rinforzo intagliato" if linee else ""
                         metodo_txt = ("FD" if p.get("metodo") == "Differenze finite" else
+                                      "FD, pareti reali" if pareti_reali else
                                       "FD per la camera" if molle else "FD per il rinforzo")
                         for f, k in modi_piastra_fd(a, b, D, ms, p["vincolo"], dentro, molle=molle,
-                                                    corone=corone, linee=linee):
+                                                    corone=corone, linee=linee, bordi=bordi):
                             modi.append((f, f"{etichetta_faccia}{campo}{extra} ({metodo_txt}, modo {k}) "
                                             f"{a * 1000:.0f}×{b * 1000:.0f} mm"))
                         continue
