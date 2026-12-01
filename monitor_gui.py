@@ -4780,13 +4780,28 @@ class App(tk.Tk):
             Dialogo(self, "Errore", f"Impossibile leggere '{nome}':\n{errore}")
             return
         self.applica_configurazione(dati)
+        self._azzera_storia()
         self._segna_salvato(nome)
 
     def _nuova(self):
         if not self._ok_perdere_modifiche():
             return
         self.applica_configurazione(self.configurazione_default())
+        self._azzera_storia()
         self._segna_salvato(None)
+
+    def _azzera_storia(self):
+        """Dopo aver aperto una configurazione (o NUOVA) Ctrl+Z non deve tornare a
+        quella di prima: la cronologia riparte dalla configurazione appena aperta."""
+        if self._aggiornamento_pendente:
+            self.after_cancel(self._aggiornamento_pendente)
+            self._aggiornamento_pendente = None
+            self.aggiorna()                          # registra subito lo stato aperto
+        self._storia = [self.configurazione()]
+        self._indice = 0
+        self._ripristinando = False
+        if hasattr(self, "tela_schema"):
+            self._xo_azzera_storia()
 
     def _scrivi(self, nome):
         percorso = cartella_configurazioni() / f"{nome}.json"
