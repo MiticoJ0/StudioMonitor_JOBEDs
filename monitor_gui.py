@@ -4192,6 +4192,7 @@ class App(tk.Tk):
         vuoto si tira un filo; doppio clic = ruota; tasto destro = elimina."""
         self._tema_xo = TEMA
         self.circuito = {"comp": [], "fili": []}
+        self._xo_azzera_storia()
         self._xo_strumento = None
         self._xo_azione = None
         self._xo_sotto = None
@@ -4438,6 +4439,32 @@ class App(tk.Tk):
             self._disegna_circuito()
 
     def _xo_cambiato(self):
+        """Dopo ogni modifica del circuito: ridisegna e salva il passo per Ctrl+Z."""
+        stato = self._xo_copia()
+        if not self._xo_storia or stato != self._xo_storia[self._xo_indice]:
+            del self._xo_storia[self._xo_indice + 1:]
+            self._xo_storia.append(stato)
+            self._xo_storia = self._xo_storia[-200:]
+            self._xo_indice = len(self._xo_storia) - 1
+        self._disegna_circuito()
+        self._aggiorna_nome()
+
+    def _xo_copia(self):
+        return {"comp": [dict(c) for c in self.circuito["comp"]],
+                "fili": [list(f) for f in self.circuito["fili"]]}
+
+    def _xo_azzera_storia(self):
+        self._xo_storia, self._xo_indice = [self._xo_copia()], 0
+
+    def _xo_vai(self, passo):
+        """Ctrl+Z / Ctrl+Y nella scheda Elettrica: passi del circuito."""
+        nuovo = self._xo_indice + passo
+        if not 0 <= nuovo < len(self._xo_storia):
+            return
+        self._xo_indice = nuovo
+        st = self._xo_storia[nuovo]
+        self.circuito = {"comp": [dict(c) for c in st["comp"]], "fili": [list(f) for f in st["fili"]]}
+        self._xo_sotto = None
         self._disegna_circuito()
         self._aggiorna_nome()
 
@@ -4622,6 +4649,7 @@ class App(tk.Tk):
         self.circuito = {"comp": [dict(c) for c in circ.get("comp", [])],
                          "fili": [list(f) for f in circ.get("fili", [])]}
         if hasattr(self, "tela_schema"):
+            self._xo_azzera_storia()
             self._disegna_circuito()
         self._programma_elettrica()
 
@@ -4691,7 +4719,8 @@ class App(tk.Tk):
             self._mostra_slide_fori(self.pannello_scelto)
         self.rinforzi = [self._nuove_variabili_rinforzo(dati) for dati in c.get("rinforzi", [])]
         self._ricostruisci_rinforzi()
-        self._applica_elettrica(c.get("elettrica", {}))
+        if not getattr(self, "_salta_elettrica", False):   # Ctrl+Z della Meccanica: Elettrica intatta
+            self._applica_elettrica(c.get("elettrica", {}))
         self._programma_aggiornamento()
 
     def _proprieta_materiale(self):
@@ -6459,12 +6488,18 @@ class App(tk.Tk):
         self._indice = len(self._storia) - 1
 
     def _annulla(self, _e=None):
+        if self.scheda.get() == "Elettrica":           # nella scheda Elettrica: annulla il circuito
+            self._xo_vai(-1)
+            return "break"
         if self.driver_reali.get():
             return "break"
         self._vai_alla_storia(-1)
         return "break"
 
     def _ripeti(self, _e=None):
+        if self.scheda.get() == "Elettrica":
+            self._xo_vai(+1)
+            return "break"
         if self.driver_reali.get():
             return "break"
         self._vai_alla_storia(+1)
@@ -6480,7 +6515,11 @@ class App(tk.Tk):
             return
         self._indice = nuovo
         self._ripristinando = True
-        self.applica_configurazione(self._storia[nuovo])
+        self._salta_elettrica = True
+        try:
+            self.applica_configurazione(self._storia[nuovo])
+        finally:
+            self._salta_elettrica = False
 
     def aggiorna(self, modi=False):
         """Ridisegna cassa, volume e avvisi. I modi naturali (il calcolo lento) si
