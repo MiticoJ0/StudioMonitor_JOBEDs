@@ -2481,11 +2481,21 @@ def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None, fori_pannelli=N
         def cateto_eff(L_lato):
             c = p.get("triangoli", 0.0)
             return c if len(tratti_bracci(L_lato - 2 * t, p.get("bracci", 0.0))) == 1 else 0.0
-        campi_a = campi_pannello(dim[ia], t, rinforzi, ia, cateto_eff(dim[ib]))
-        campi_b = campi_pannello(dim[ib], t, rinforzi, ib, cateto_eff(dim[ia]))
-        multipli = len(campi_a) * len(campi_b) > 1
         modi = []
         for etichetta_faccia, fori, faccia in da_calcolare:
+            # un rinforzo che passerebbe sotto la flangia (o dentro il foro) di un driver
+            # di questa faccia non può toccare il pannello lì: andrebbe intagliato
+            # attorno al cestello. Per questo pannello non lo si conta come appoggio.
+            def tocca_driver(rf):
+                for u, v, r, r_fl, *_ in fori:
+                    centro = u if rf["k"] == ia else v
+                    if abs(rf["c"] - centro) < r_fl + rf["sp"] / 2:
+                        return True
+                return False
+            rinf_f = [rf for rf in rinforzi if not tocca_driver(rf)]
+            campi_a = campi_pannello(dim[ia], t, rinf_f, ia, cateto_eff(dim[ib]))
+            campi_b = campi_pannello(dim[ib], t, rinf_f, ib, cateto_eff(dim[ia]))
+            multipli = len(campi_a) * len(campi_b) > 1
             D, ms = rigidezza(faccia)
             prm_f, cfg_f = custom.get(faccia, globali), fori_pannelli.get(faccia, {})
             if MATERIALI[p["materiale"]]["stampabile"] and (cfg_f.get("perimetri", 0) or cfg_f.get("densita", 0)):
@@ -4314,6 +4324,17 @@ class App(tk.Tk):
         rinforzi, err_r = self.leggi_rinforzi(p)
         custom, err_c = self.leggi_custom(p)
         err_r += err_c
+        # rinforzi che cadrebbero sotto la flangia di un driver: non toccano quel pannello
+        for rf in rinforzi:
+            for numero, d in drivers:
+                a_n, iu, iv = ASSI_FACCIA[d["_faccia"]]
+                if rf["k"] in (iu, iv):
+                    centro = d["_uv"][0] if rf["k"] == iu else d["_uv"][1]
+                    if abs(rf["c"] - centro) < d["flangia"] / 2 + rf["sp"] / 2:
+                        avvisi.append(f"{rf['nome']} passa sotto il driver {numero}: va intagliato, "
+                                      f"sul {NOMI_FACCE[d['_faccia']].split()[-1]} non conta come appoggio")
+        if avvisi and not err_d:
+            self.stato.set("  ◆  ".join(avvisi))
         if err_r:
             self.etichetta_stato.config(fg=ROSSO_ERR)
             self.stato.set("  ◆  ".join(err_d + err_r + avvisi))
