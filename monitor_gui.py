@@ -3993,6 +3993,8 @@ class App(tk.Tk):
         for nome, td in getattr(self, "_tendine", {}).items():
             if td["aperta"]:
                 self._disegna_tendina(nome)
+        if hasattr(self, "_istantanea"):
+            self._aggiorna_nome()                # l'asterisco delle modifiche vale anche qui
 
     COLORI_EL = {"Woofer": "#ff8a65", "Midwoofer": "#64b5f6", "Tweeter": "#81c784"}
 
@@ -4091,6 +4093,7 @@ class App(tk.Tk):
             self.ve[f"stl_nome_{nome}"].set(Path(percorso).name)
         if self.driver_reali.get():
             self._ridisegna_3d()
+        self._aggiorna_nome()
         self._anteprima_stl(nome, None, "Oltremare")
 
     def _anteprima_stl(self, nome, tipo, nome_tema):
@@ -4238,7 +4241,68 @@ class App(tk.Tk):
             "rinforzi": [{k: var.get() for k, var in rv.items() if not k.startswith("_")}
                          for rv in self.rinforzi],
             "fori_pannelli": {f: dict(cfg) for f, cfg in sorted(self.fori_pannelli.items())},
+            "elettrica": self._configurazione_elettrica(),
         }
+
+    def _configurazione_elettrica(self):
+        """Scheda ELETTRICA: T/S, perdite della cassa, percorsi di FRD, ZMA e STL."""
+        ve = getattr(self, "ve", None)
+        if not ve:
+            return {}
+        el = {"ts": {nome: {par: ve[f"{nome}_{par}"].get() for par, _u in CAMPI_TS}
+                     for nome in ("Woofer", "Midwoofer", "Tweeter")},
+              "cassa": {k: ve[f"cassa_{k}"].get() for k in ("Qa", "Ql", "Qtc ob.")},
+              "file": {}}
+        for nome in ("Woofer", "Midwoofer", "Tweeter"):
+            for tipo in ("FRD", "ZMA"):
+                if ve.get(f"{nome}_{tipo}_percorso"):
+                    el["file"][f"{nome}_{tipo}"] = ve[f"{nome}_{tipo}_percorso"]
+        for k in ("WOOFER", "MID", "TWEETER"):
+            if ve.get(f"stl_{k}"):
+                el["file"][f"stl_{k}"] = ve[f"stl_{k}"]
+        return el
+
+    def _applica_elettrica(self, el):
+        """Rimette la scheda ELETTRICA come nel file (rilegge FRD, ZMA e STL)."""
+        ve = getattr(self, "ve", None)
+        if ve is None:
+            return
+        for nome in ("Woofer", "Midwoofer", "Tweeter"):
+            dati = el.get("ts", {}).get(nome)
+            for par, _u in CAMPI_TS:
+                if dati is not None:
+                    ve[f"{nome}_{par}"].set(str(dati.get(par, "")))
+                else:                                          # file vecchio: valori Dayton
+                    val = TS_DEFAULT.get(nome, {}).get(par)
+                    ve[f"{nome}_{par}"].set("" if val is None else f"{val:g}")
+            for tipo in ("FRD", "ZMA"):
+                for k in (f"{nome}_{tipo}_percorso", f"{nome}_{tipo}_dati"):
+                    ve.pop(k, None)
+                ve[f"{nome}_{tipo}"].set("nessun file")
+                percorso = el.get("file", {}).get(f"{nome}_{tipo}")
+                if percorso:
+                    try:
+                        ve[f"{nome}_{tipo}_dati"] = leggi_frd(percorso)
+                        ve[f"{nome}_{tipo}_percorso"] = percorso
+                        ve[f"{nome}_{tipo}"].set(Path(percorso).name)
+                    except (OSError, ValueError):
+                        ve[f"{nome}_{tipo}_percorso"] = percorso     # si ricorda, ma manca
+                        ve[f"{nome}_{tipo}"].set("mancante: " + Path(percorso).name)
+        for k, val in {"Qa": "100", "Ql": "7", "Qtc ob.": "0.707"}.items():
+            ve[f"cassa_{k}"].set(str(el.get("cassa", {}).get(k, val)))
+        for k in ("WOOFER", "MID", "TWEETER"):
+            ve.pop(f"stl_{k}", None)
+            ve.pop(f"stl_tri_{k}", None)
+            percorso = el.get("file", {}).get(f"stl_{k}")
+            if percorso:
+                try:
+                    ve[f"stl_tri_{k}"] = leggi_stl(percorso)
+                except (OSError, ValueError):
+                    pass
+                ve[f"stl_{k}"] = percorso
+            if k in getattr(self, "anteprime_stl", {}):
+                self._anteprima_stl(k, None, "Oltremare")
+        self._programma_elettrica()
 
     @staticmethod
     def configurazione_default():
@@ -4259,6 +4323,7 @@ class App(tk.Tk):
             "colore_cassa": "",
             "vista_cassa": "Trasparente",
             "export_stl": "Pannelli",
+            "elettrica": {},
         }
 
     def applica_configurazione(self, c):
@@ -4304,6 +4369,7 @@ class App(tk.Tk):
             self._mostra_slide_fori(self.pannello_scelto)
         self.rinforzi = [self._nuove_variabili_rinforzo(dati) for dati in c.get("rinforzi", [])]
         self._ricostruisci_rinforzi()
+        self._applica_elettrica(c.get("elettrica", {}))
         self._programma_aggiornamento()
 
     def _proprieta_materiale(self):
