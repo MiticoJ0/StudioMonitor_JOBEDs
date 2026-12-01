@@ -2206,7 +2206,8 @@ def fattore_fori(a, b, fori, m, n, nu, vincolo, ms, N=90):
 _CACHE_FD = {}
 
 
-def modi_piastra_fd(a, b, D, ms, vincolo="Incastrati", dischi=(), n_modi=12, n_lato=30):
+def modi_piastra_fd(a, b, D, ms, vincolo="Incastrati", dischi=(), n_modi=12, n_lato=30, molle=(),
+                    corone=()):
     """Modi di una piastra rettangolare a × b [m] con differenze finite.
     Equazione di Kirchhoff  D ∇⁴w = ω² m'' w  su griglia regolare: stencil a 13
     punti del bilaplaciano; bordo con w = 0 e nodo fantasma speculare (incastro:
@@ -2216,9 +2217,17 @@ def modi_piastra_fd(a, b, D, ms, vincolo="Incastrati", dischi=(), n_modi=12, n_l
     si aggiunge a w0 e la sua inerzia (disco, M r²/4) alle rotazioni. Dentro il
     foro la piastra non ha massa.
     dischi: lista di (uc, vc, raggio foro, raggio flangia, massa) [m, kg].
+    molle: camere chiuse incollate al pannello, lista di (uc, vc, raggio medio,
+    mezzo spessore, rigidezza assiale k [N/m], massa del tubo che grava qui [kg]):
+    k e massa si distribuiscono sui nodi dell'anello dove il tubo tocca il pannello.
+    corone: driver che stanno solo in parte nel campo (un rinforzo passa sotto la
+    flangia), lista di (uc, vc, raggio foro, raggio flangia, massa della parte nel
+    campo): niente disco rigido, la massa si spalma sui nodi della corona.
     Restituisce lista ordinata di (f [Hz], numero del modo)."""
     chiave = (round(a, 5), round(b, 5), round(D, 6), round(ms, 6), vincolo,
-              tuple(tuple(round(x, 5) for x in d) for d in dischi), n_modi, n_lato)
+              tuple(tuple(round(x, 5) for x in d) for d in dischi), n_modi, n_lato,
+              tuple(tuple(round(x, 6) for x in m) for m in molle),
+              tuple(tuple(round(x, 6) for x in c) for c in corone))
     if chiave in _CACHE_FD:
         return _CACHE_FD[chiave]
     nx = max(8, int(round(n_lato * a / max(a, b))))
@@ -2278,6 +2287,19 @@ def modi_piastra_fd(a, b, D, ms, vincolo="Incastrati", dischi=(), n_modi=12, n_l
         dischi_rigidi.append((uc, vc, r_foro, r_fl, M))
     for i_nodo, M in masse_puntuali:
         massa_nodi[i_nodo] += M
+    for uc, vc, r_foro, r_fl, M in corone:
+        d2 = (u - uc) ** 2 + (v - vc) ** 2
+        massa_nodi[d2 < r_foro ** 2] = 0.0
+        idx = np.flatnonzero((d2 >= r_foro ** 2) & (d2 <= r_fl ** 2))
+        if len(idx):
+            massa_nodi[idx] += M / len(idx)
+    # camere chiuse: il tubo spinge sul pannello lungo l'anello di contatto
+    for uc, vc, Rm, ds, k, m_tubo in molle:
+        rad = np.hypot(u - uc, v - vc)
+        idx = np.flatnonzero(np.abs(rad - Rm) <= max(ds, 0.75 * max(hx, hy)))
+        if len(idx):
+            K[idx, idx] += k / len(idx)
+            massa_nodi[idx] += m_tubo / len(idx)
     dischi = dischi_rigidi
     liberi = np.flatnonzero(vincolato < 0)
     T = np.zeros((n, len(liberi) + 3 * len(dischi)))
@@ -2366,12 +2388,27 @@ def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None, fori_pannelli=N
               "Fronte/Retro": ((0, 2), ("fronte", "retro"))}
     nomi_faccia = {"sx": "Sinistro", "dx": "Destro", "sotto": "Sotto", "sopra": "Sopra",
                    "fronte": "Fronte", "retro": "Retro"}
+    # camere chiuse: tubo incollato al pannello del driver e a quello opposto.
+    # Rigidezza assiale k = E·A/L (A = corona del tubo, L = profondità interna);
+    # metà della massa del tubo grava su ciascun pannello.
+    opposta = {"fronte": "retro", "retro": "fronte", "sx": "dx", "dx": "sx", "sotto": "sopra", "sopra": "sotto"}
+    molle_faccia = {f: [] for f in opposta}
+    for d in drivers:
+        if not d.get("camera"):
+            continue
+        R_in, sp_c = d["d_camera"] / 2, d["sp_camera"]
+        L = dim[ASSI_FACCIA[d["_faccia"]][0]] - 2 * t
+        A_t = np.pi * ((R_in + sp_c) ** 2 - R_in ** 2) * 1e-6
+        k = p["E"] * 1e9 * A_t / (L / 1000)
+        m_tubo = p["rho"] * A_t * L / 1000
+        for f in (d["_faccia"], opposta[d["_faccia"]]):
+            molle_faccia[f].append((d["_uv"][0], d["_uv"][1], R_in + sp_c / 2, sp_c / 2, k, m_tubo / 2))
     risultato = {}
     for nome, ((ia, ib), facce) in gruppi.items():
         fori_per_faccia = {f: [(d["_uv"][0], d["_uv"][1], d["foro"] / 2, d["flangia"] / 2, d.get("massa", 0.0))
                                for d in drivers if d["_faccia"] == f] for f in facce}
         # le due facce si calcolano una volta sola se sono uguali (niente fori, stesso infill)
-        chiave = {f: (tuple(fori_per_faccia[f]), tuple(sorted(custom.get(f, globali).items())),
+        chiave = {f: (tuple(fori_per_faccia[f]), tuple(molle_faccia[f]), tuple(sorted(custom.get(f, globali).items())),
                       tuple(sorted(fori_pannelli.get(f, {}).items())) if fori_per_faccia[f] else ())
                   for f in facce}
         if chiave[facce[0]] == chiave[facce[1]]:
@@ -2406,12 +2443,24 @@ def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None, fori_pannelli=N
                                    M * frazione_corona(u - a0, v - b0, r, rf, a * 1000, b * 1000),
                                    [(r0 / 1000, r1 / 1000, kD, km) for r0, r1, kD, km in (extra[0] if extra else ())])
                                   for u, v, r, rf, M, *extra in fori]
-                    if p.get("metodo") == "Differenze finite":
+                    molle = [((u - a0) / 1000, (v - b0) / 1000, Rm / 1000, ds / 1000, k, mt)
+                             for u, v, Rm, ds, k, mt in molle_faccia[faccia]
+                             if -Rm < u - a0 < a * 1000 + Rm and -Rm < v - b0 < b * 1000 + Rm]
+                    # le camere chiuse sono un appoggio ad anello dentro il pannello: la
+                    # correzione di Rayleigh (forma modale fissa) non le può seguire, quindi
+                    # i campi con una camera si calcolano sempre alle differenze finite
+                    if p.get("metodo") == "Differenze finite" or molle:
                         # driver come dischi rigidi con la loro massa (solo quelli nel campo)
-                        dentro = [d[:5] for d in fori_campo if -d[3] < d[0] < a + d[3] and -d[3] < d[1] < b + d[3]]
+                        vicini = [d[:5] for d in fori_campo if -d[3] < d[0] < a + d[3] and -d[3] < d[1] < b + d[3]]
+                        # disco rigido solo se la flangia sta tutta nel campo; se un
+                        # rinforzo ci passa sotto, quella parte di flangia è solo massa
+                        dentro = [d for d in vicini if d[3] <= d[0] <= a - d[3] and d[3] <= d[1] <= b - d[3]]
+                        corone = [d for d in vicini if d not in dentro and d[4] > 0]
                         extra = " con driver rigidi" if dentro else ""
-                        for f, k in modi_piastra_fd(a, b, D, ms, p["vincolo"], dentro):
-                            modi.append((f, f"{etichetta_faccia}{campo}{extra} (FD modo {k}) "
+                        extra += " e camera" if molle else ""
+                        metodo_txt = "FD" if p.get("metodo") == "Differenze finite" else "FD per la camera"
+                        for f, k in modi_piastra_fd(a, b, D, ms, p["vincolo"], dentro, molle=molle, corone=corone):
+                            modi.append((f, f"{etichetta_faccia}{campo}{extra} ({metodo_txt}, modo {k}) "
                                             f"{a * 1000:.0f}×{b * 1000:.0f} mm"))
                         continue
                     for f, m, n in modi_piastra(a, b, D, ms, p["nu"], p["vincolo"]):
