@@ -3835,7 +3835,8 @@ class App(tk.Tk):
         info = self._curve_el["Woofer"].get("_info", {})
         self.ve["cassa_Qtc"].set(f"{info['Qtc']:.2f}" if "Qtc" in info else "—")
         self.ve["cassa_Volume"].set(f"{vol:.2f}" if vol else "—")
-        self.ve["cassa_Fb"].set(f"{info['fb']:.1f}" if "fb" in info else "—")
+        # Fb esiste solo con la porta reflex (Ø porta > 0 nella scheda Meccanica)
+        self.ve["cassa_Fb"].set(f"{info['fb']:.1f}" if "fb" in info else ("chiusa" if info else "—"))
         self._disegna_risposta_el()
         for nome, td in getattr(self, "_tendine", {}).items():
             if td["aperta"]:
