@@ -1000,6 +1000,46 @@ class CuboVista(tk.Canvas):
         self.itemconfigure("t_" + nome, fill=ORO_CHIARO if acceso else ORO)
 
 
+class SferaColori(tk.Canvas):
+    """Piccola sfera con tutti i colori: la tinta gira attorno al centro, al centro
+    il colore sbiadisce verso il bianco, un'ombra e un riflesso la fanno sembrare
+    una sfera. Clic = colore della cassa; tasto destro = colore del tema."""
+
+    def __init__(self, genitore, diametro, al_clic):
+        super().__init__(genitore, width=diametro + 2, height=diametro + 2, bg=NERO,
+                         highlightthickness=0, bd=0, cursor="crosshair")
+        self.d, self.al_clic = diametro, al_clic
+        ss = 4
+        n = diametro * ss
+        y, x = (np.mgrid[0:n, 0:n] + 0.5) / n * 2 - 1
+        r = np.hypot(x, y)
+        tinta = (np.arctan2(-y, x) / (2 * np.pi)) % 1.0
+        rgb = matplotlib.colors.hsv_to_rgb(np.stack([tinta, np.clip(r, 0, 1), np.ones_like(r)], -1))
+        nz = np.sqrt(np.clip(1 - r ** 2, 0, 1))            # normale della sfera verso chi guarda
+        luce = 0.55 + 0.45 * np.clip(nz * 0.8 - 0.35 * x - 0.35 * y, 0, 1)
+        rif = np.exp(-((x + 0.35) ** 2 + (y + 0.4) ** 2) / 0.05)[..., None] * 0.5
+        rgb = np.clip(rgb * luce[..., None] + rif, 0, 1)
+        sfondo = np.array(matplotlib.colors.to_rgb(NERO))
+        dentro = (r <= 1)[..., None]
+        img = (np.where(dentro, rgb, sfondo) * 255).astype(np.uint8)
+        pil = Image.fromarray(img).resize((diametro, diametro), Image.LANCZOS)
+        self._img = ImageTk.PhotoImage(pil)
+        self.create_image(1, 1, image=self._img, anchor="nw")
+        self.create_oval(1, 1, diametro, diametro, outline=ORO_MEDIO)
+        self.bind("<Button-1>", self._clic)
+        self.bind("<Button-3>", lambda _e: self.al_clic(""))
+
+    def _clic(self, e):
+        x = (e.x - 1) / self.d * 2 - 1
+        y = (e.y - 1) / self.d * 2 - 1
+        r = np.hypot(x, y)
+        if r > 1.05:
+            return
+        tinta = (np.arctan2(-y, x) / (2 * np.pi)) % 1.0
+        rgb = matplotlib.colors.hsv_to_rgb([tinta, min(r, 1.0), 1.0])
+        self.al_clic(matplotlib.colors.to_hex(rgb))
+
+
 class SlideVerticale(tk.Canvas):
     """Cursore verticale in stile Orokin. Due aspetti:
     "barra":    riempimento dorato dal basso fino al valore (min..max a passi);
@@ -1788,7 +1828,12 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
 
     # superfici: esterna, interna (le pareti hanno spessore) e camere chiuse
     Q, N, C, corpi = [], [], [], []
-    tinte = PALETTE[geo.get("colore", "Bianco")]
+    tinte = dict(PALETTE[geo.get("colore", "Bianco")])
+    if geo.get("colore_cassa"):                    # colore scelto con la sfera dei colori
+        rgb = np.array(matplotlib.colors.to_rgb(geo["colore_cassa"]))
+        tinte["esterno"], tinte["interno"] = tuple(rgb), tuple(rgb * 0.8)
+        if "bordo" in tinte:
+            tinte["bordo"] = tuple(rgb + (1 - rgb) * 0.55)
     for quad, norm, etich, colore in (
             (*mesh_cassa_raccordata(dim, r), tinte["esterno"]),
             (*mesh_cassa_raccordata(dim - 2 * t, max(r - t, 0.0), origine=t), tinte["interno"])):
@@ -1855,7 +1900,7 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
         pc.set_zorder(1)
         ax.add_collection3d(pc)
     if "bordo" in tinte:
-        disegna_bagliore(ax, dim, tinte["bordo"])
+        disegna_bagliore(ax, dim, tinte["bordo"], cam)
 
     # facce di taglio (bordi delle pareti con perimetri e infill). Sono migliaia di
     # rettangoli sottili che si toccano: vanno disegnati SENZA antialiasing, altrimenti
@@ -1914,15 +1959,22 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
     return selezionabili
 
 
-def disegna_bagliore(ax, dim, colore):
-    """Tema Olografico: spigoli luminosi della cassa (alone largo e tenue + filo chiaro)."""
+def disegna_bagliore(ax, dim, colore, cam):
+    """Tema Olografico: spigoli luminosi della cassa (alone largo e tenue + filo chiaro).
+    Gli spigoli sul retro (entrambe le facce vicine girate dall'altra parte) si vedono
+    attraverso il vetro ma più tenui e SOTTO i driver, che li coprono."""
     X, Y, Z = dim
     v = np.array([[x, y, z] for x in (0, X) for y in (0, Y) for z in (0, Z)], dtype=float)
     spigoli = [(i, j) for i in range(8) for j in range(i + 1, 8) if np.count_nonzero(v[i] != v[j]) == 1]
     for i, j in spigoli:
         P = v[[i, j]]
+        davanti = False
+        for k in np.flatnonzero(P[0] == P[1]):          # le due facce che si incontrano qui
+            normale = -1.0 if P[0][k] == 0 else 1.0
+            davanti |= normale * cam[k] > 1e-6
+        scala, z = (1.0, 30) if davanti else (0.35, 15)
         for lw, a in ((7, 0.07), (3.5, 0.16), (1.2, 0.95)):
-            ax.plot(P[:, 0], P[:, 1], P[:, 2], color=colore, lw=lw, alpha=a, zorder=30,
+            ax.plot(P[:, 0], P[:, 1], P[:, 2], color=colore, lw=lw, alpha=a * scala, zorder=z,
                     solid_capstyle="round")
 
 
@@ -2562,6 +2614,7 @@ class App(tk.Tk):
         self.driver_corrente = 0
 
         self.colore = tk.StringVar(value="Bianco")
+        self.colore_cassa = tk.StringVar(value="")     # "" = colore del tema, altrimenti "#rrggbb"
         self.rinforzi = []                  # lista di dizionari di StringVar
         self.custom = {}                    # faccia -> variabili dell'infill custom del pannello
         self.fori_pannelli = {}             # faccia -> {"densita": %, "perimetri": n} attorno ai fori
@@ -2602,7 +2655,7 @@ class App(tk.Tk):
             variabili += list(dv.values())
             dv["tipo"].trace_add("write", lambda *_: self.after_idle(self._ricostruisci_linguette))
             dv["camera"].trace_add("write", lambda *_: self.after_idle(self._aggiorna_campi_camera))
-        variabili += [self.colore, self.vincolo, self.metodo]
+        variabili += [self.colore, self.colore_cassa, self.vincolo, self.metodo]
         self.materiale.trace_add("write", lambda *_: self._proprieta_materiale())
         for var in variabili:
             var.trace_add("write", lambda *_: self._programma_aggiornamento())
@@ -2709,6 +2762,7 @@ class App(tk.Tk):
             "n_driver": self.n_driver.get(),
             "driver": [{k: var.get() for k, var in dv.items()} for dv in self.driver_vars],
             "colore": self.colore.get(),
+            "colore_cassa": self.colore_cassa.get(),
             "vincolo": self.vincolo.get(),
             "metodo": self.metodo.get(),
             "pannelli_custom": {f: {k: var.get() for k, var in cv.items()} for f, cv in self.custom.items()},
@@ -2733,6 +2787,7 @@ class App(tk.Tk):
             "pannelli_custom": {},
             "rinforzi": [],
             "fori_pannelli": {},
+            "colore_cassa": "",
         }
 
     def applica_configurazione(self, c):
@@ -2763,6 +2818,7 @@ class App(tk.Tk):
         self._ricostruisci_driver()
         if c.get("colore") in PALETTE:
             self.colore.set(c["colore"])
+        self.colore_cassa.set(c.get("colore_cassa", "") if re.fullmatch(r"#[0-9a-fA-F]{6}", c.get("colore_cassa", "")) else "")
         self._caricamento = False
         self.custom = {}
         for faccia, dati in c.get("pannelli_custom", {}).items():
@@ -2884,6 +2940,9 @@ class App(tk.Tk):
                 subprocess.Popen(["xdg-open", str(cartella)])
         except OSError:
             Dialogo(self, "Cartella configurazioni", str(cartella))
+
+    def _scegli_colore_cassa(self, colore):
+        self.colore_cassa.set(colore)
 
     def _controlla_tema(self):
         """'Olografico' cambia tutta l'interfaccia: si salva lo stato, si chiude la
@@ -3618,6 +3677,11 @@ class App(tk.Tk):
         self.canvas3d.mpl_connect("scroll_event", self._rotella)
         self.cubo = CuboVista(interno, self.f_titolo, self._imposta_vista)
         self.cubo.place(relx=1.0, x=-10, y=10, anchor="ne")
+        # sfera dei colori sotto ⌂ ISO, larga quanto la scritta
+        larghezza_iso = tkfont.Font(root=self, font=(self.f_titolo[0], 8, "bold")).measure("⌂ ISO")
+        self.sfera = SferaColori(interno, max(18, larghezza_iso), self._scegli_colore_cassa)
+        self.sfera.place(relx=1.0, x=-10 - self.cubo.winfo_reqwidth() / 2, y=12 + self.cubo.winfo_reqheight(),
+                         anchor="n")
         # cursori dei fori del pannello scelto (compaiono con SELEZIONA, 2 cm sotto ⌂ ISO)
         self.slide_densita = SlideVerticale(interno, "Densità\nnei fori", self.var_densita_fori, 0, 90, 5,
                                             (self.f_piccolo[0], 8, "bold"), self.f_numero, "barra", " %")
@@ -4307,6 +4371,7 @@ class App(tk.Tk):
             "pannelli": custom or {},
             "fori_pannelli": {f: dict(cfg) for f, cfg in self.fori_pannelli.items()},
             "colore": self.colore.get(),
+            "colore_cassa": self.colore_cassa.get(),
         }
         # chiave per riusare le facce di taglio già calcolate se la geometria non cambia
         geo["chiave"] = (tuple(geo["dim"]), geo["t"], geo["r"], geo["triangoli"], geo["bracci"], geo["guscio"], geo["infill"], geo["linea"], geo["cella"],
