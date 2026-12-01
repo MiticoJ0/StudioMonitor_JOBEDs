@@ -3764,11 +3764,7 @@ class App(tk.Tk):
         c = Cornice(corpo, raggio=14, margine=4)
         c.grid(row=1, column=0, columnspan=2, sticky="nsew", padx=(0, 8), pady=(0, 8))
         TitoloCerchi(c.interno, "CROSSOVER", self.f_titolo, 18).pack(anchor="w", pady=(0, 4))
-        self.tela_schema = tk.Canvas(c.interno, bg=NERO, highlightthickness=0, bd=0,
-                                     width=px(300), height=px(150))
-        self.tela_schema.pack(fill="both", expand=True)
-        tema_schema = TEMA
-        self.tela_schema.bind("<Configure>", lambda e: self._disegna_schema(e, tema_schema))
+        self._costruisci_crossover(c.interno)
 
         # --- driver: parametri T/S e file FRD / ZMA
         c = Cornice(corpo, raggio=14, margine=4)
@@ -4188,61 +4184,316 @@ class App(tk.Tk):
             tela.create_text(cx, cy + R + px(10), text="carica STL", fill=ARGENTO_SC,
                              font=self.f_mono_p, tags="icona")
 
-    def _disegna_schema(self, e, nome_tema):
-        """Schema segnaposto del crossover: generatore, induttanza in serie,
-        condensatore verso massa e altoparlante (come nello schizzo)."""
-        with tema(nome_tema):
-            t = e.widget
-            t.delete("all")
-            w, h = e.width, e.height
-            lw = max(1, px(2))
-            col = ORO_MEDIO
-            y = h * 0.35
-            x0, x1 = w * 0.12, w * 0.82
-            terra = h * 0.82
+    # ------------------------------------------------ editor del CROSSOVER
+    def _costruisci_crossover(self, genitore):
+        """A sinistra la tavolozza dei componenti (riquadri blu, simbolo d'oro),
+        a destra il foglio del circuito. Clic su un simbolo e poi nel foglio =
+        lo si posiziona; trascinando un componente lo si sposta; trascinando dal
+        vuoto si tira un filo; doppio clic = ruota; tasto destro = elimina."""
+        self._tema_xo = TEMA
+        self.circuito = {"comp": [], "fili": []}
+        self._xo_strumento = None
+        self._xo_azione = None
+        self._xo_sotto = None
+        riga = self._frame(genitore)
+        riga.pack(fill="both", expand=True)
+        tav = self._frame(riga)
+        tav.pack(side="left", fill="y", padx=(0, 8))
+        self._xo_tessere = {}
+        lato = px(50)
+        for i, tipo in enumerate(("G", "L", "R", "C", "S", "M")):
+            t = tk.Canvas(tav, width=lato, height=lato, bg=NERO, highlightthickness=0, bd=0, cursor="hand2")
+            t.grid(row=i // 2, column=i % 2, padx=px(2), pady=px(2))
+            t.bind("<Enter>", lambda e, k=tipo: self._disegna_tessera(k, sopra=True))
+            t.bind("<Leave>", lambda e, k=tipo: self._disegna_tessera(k))
+            t.bind("<Button-1>", lambda e, k=tipo: self._scegli_strumento(k))
+            self._xo_tessere[tipo] = t
+            self._disegna_tessera(tipo)
+        self.tela_schema = tk.Canvas(riga, bg=NERO, highlightthickness=0, bd=0,
+                                     width=px(300), height=px(150))
+        self.tela_schema.pack(side="left", fill="both", expand=True)
+        ts = self.tela_schema
+        ts.bind("<Configure>", lambda e: self._disegna_circuito())
+        ts.bind("<Button-1>", self._xo_premi)
+        ts.bind("<B1-Motion>", self._xo_trascina)
+        ts.bind("<ButtonRelease-1>", self._xo_rilascia)
+        ts.bind("<Double-Button-1>", self._xo_ruota)
+        ts.bind("<Button-3>", self._xo_elimina)
+        ts.bind("<Motion>", self._xo_muovi)
+        ts.bind("<Leave>", lambda e: self._xo_muovi(None))
 
-            def massa(x, yb):
-                t.create_line(x, yb, x, yb + px(6), fill=col, width=lw)
-                for k, l in enumerate((10, 6, 2)):
-                    t.create_line(x - px(l), yb + px(6 + 4 * k), x + px(l), yb + px(6 + 4 * k), fill=col, width=lw)
-            # generatore
-            r = px(16)
-            t.create_oval(x0 - r, y + px(18) - r, x0 + r, y + px(18) + r, outline=col, width=lw)
-            xs = np.linspace(x0 - r * 0.6, x0 + r * 0.6, 20)
-            t.create_line(*np.ravel(np.column_stack([xs, y + px(18) - np.sin((xs - x0) / r * np.pi * 1.6) * r * 0.35])),
-                          fill=col, width=lw, smooth=True)
-            t.create_line(x0, y + px(18) - r, x0, y, x0 + w * 0.1, y, fill=col, width=lw)
-            t.create_line(x0, y + px(18) + r, x0, terra, fill=col, width=lw)
-            massa(x0, terra)
-            # induttanza: archi in serie
-            xa, xb = x0 + w * 0.1, x0 + w * 0.32
-            n = 5
-            passo = (xb - xa) / n
-            for k in range(n):
-                t.create_arc(xa + k * passo, y - passo / 2, xa + (k + 1) * passo, y + passo / 2, start=0, extent=180,
-                             style="arc", outline=col, width=lw)
-            t.create_text((xa + xb) / 2, y - passo, text="L", fill=ORO, font=self.f_mono_p)
-            xc = x0 + w * 0.45
-            t.create_line(xb, y, x1 - w * 0.06, y, fill=col, width=lw)
-            # condensatore verso massa
-            t.create_line(xc, y, xc, y + h * 0.18, fill=col, width=lw)
-            for dy in (0, px(7)):
-                t.create_line(xc - px(14), y + h * 0.18 + dy, xc + px(14), y + h * 0.18 + dy, fill=col, width=lw)
-            t.create_line(xc, y + h * 0.18 + px(7), xc, terra, fill=col, width=lw)
-            massa(xc, terra)
-            t.create_text(xc + px(24), y + h * 0.18 + px(4), text="C", fill=ORO, font=self.f_mono_p)
-            # altoparlante
-            xs0 = x1 - w * 0.06
-            t.create_line(xs0, y, xs0, y + px(10), fill=col, width=lw)
-            t.create_rectangle(xs0 - px(7), y + px(10), xs0 + px(7), y + px(30), outline=col, width=lw)
-            t.create_polygon(xs0 + px(7), y + px(10), xs0 + px(22), y - px(2), xs0 + px(22), y + px(42),
-                             xs0 + px(7), y + px(30), outline=col, fill="", width=lw)
-            for k in range(3):
-                rr = px(10 + 7 * k)
-                t.create_arc(xs0 + px(22) - rr, y + px(20) - rr, xs0 + px(22) + rr, y + px(20) + rr,
-                             start=-40, extent=80, style="arc", outline=col, width=lw)
-            t.create_line(xs0, y + px(30), xs0, terra, fill=col, width=lw)
-            massa(xs0, terra)
+    XO_NOMI = {"G": "Generatore", "L": "Induttanza", "R": "Resistenza", "C": "Condensatore",
+               "S": "Altoparlante", "M": "Massa"}
+    XO_ROT = {"G": 1, "L": 0, "R": 0, "C": 1, "S": 1, "M": 1}     # orientamento di partenza
+
+    @staticmethod
+    def _xo_linee(tipo):
+        """Simbolo come polilinee in coordinate locali (s lungo i morsetti, n di
+        traverso), in passi di griglia. I due morsetti stanno in s=0 e s=4
+        (la massa ne ha uno solo, in s=0)."""
+        if tipo == "L":
+            pts = [(0, 0), (0.6, 0)]
+            for k in range(4):
+                c = 0.95 + 0.7 * k
+                for a in np.linspace(np.pi, 0, 12):
+                    pts.append((c + 0.35 * np.cos(a), -0.45 * np.sin(a)))
+            return [pts + [(3.4, 0), (4, 0)]]
+        if tipo == "R":
+            zig = [(1 + k / 6 * 2, (0.35 if k % 2 else -0.35) if 0 < k < 7 else 0) for k in range(0, 7)]
+            return [[(0, 0)] + zig + [(3, 0), (4, 0)]]
+        if tipo == "C":
+            return [[(0, 0), (1.8, 0)], [(1.8, -0.6), (1.8, 0.6)], [(2.2, -0.6), (2.2, 0.6)], [(2.2, 0), (4, 0)]]
+        if tipo == "G":
+            a = np.linspace(0, 2 * np.pi, 33)
+            cerchio = list(zip(2 + 0.7 * np.cos(a), 0.7 * np.sin(a)))
+            n = np.linspace(-0.42, 0.42, 17)
+            onda = list(zip(2 - 0.22 * np.sin(n / 0.42 * np.pi), n))
+            return [[(0, 0), (1.3, 0)], cerchio, onda, [(2.7, 0), (4, 0)],
+                    [(0.75, 0.35), (0.75, 0.65)], [(0.6, 0.5), (0.9, 0.5)]]
+        if tipo == "S":
+            linee = [[(0, 0), (1.5, 0)], [(2.5, 0), (4, 0)],
+                     [(1.5, 0.3), (2.5, 0.3), (2.5, -0.3), (1.5, -0.3), (1.5, 0.3)],
+                     [(1.5, -0.3), (1.0, -1.0), (3.0, -1.0), (2.5, -0.3)],
+                     [(0.75, 0.35), (0.75, 0.65)], [(0.6, 0.5), (0.9, 0.5)]]
+            for rr in (0.35, 0.65):
+                a = np.linspace(-0.7, 0.7, 9)
+                linee.append(list(zip(2 + (0.6 + rr) * np.sin(a), -1.0 - rr * np.cos(a) * 0.9)))
+            return linee
+        # massa
+        return [[(0, 0), (0.8, 0)], [(0.8, -0.6), (0.8, 0.6)], [(1.05, -0.4), (1.05, 0.4)],
+                [(1.3, -0.2), (1.3, 0.2)]]
+
+    @staticmethod
+    def _xo_assi(rot):
+        d = [(1, 0), (0, 1), (-1, 0), (0, -1)][rot % 4]
+        return np.array(d, float), np.array((-d[1], d[0]), float)
+
+    def _xo_traccia(self, tela, tipo, x0, y0, rot, g, colore, lw, tag):
+        d, pp = self._xo_assi(rot)
+        for linea in self._xo_linee(tipo):
+            P = np.array(linea, float)
+            XY = np.column_stack([x0 + (P[:, 0] * d[0] + P[:, 1] * pp[0]) * g,
+                                  y0 + (P[:, 0] * d[1] + P[:, 1] * pp[1]) * g])
+            tela.create_line(*XY.ravel(), fill=colore, width=lw, capstyle="round", joinstyle="round", tags=tag)
+
+    def _disegna_tessera(self, tipo, sopra=False):
+        with tema(self._tema_xo):
+            t = self._xo_tessere[tipo]
+            t.delete("all")
+            S = int(t["width"])
+            scelto = self._xo_strumento == tipo
+            fondo = "#2a54a3" if scelto else "#1d3f80" if sopra else "#143066"
+            r = S * 0.18
+            punti = [r, 0, S - r, 0, S, 0, S, r, S, S - r, S, S, S - r, S, r, S, 0, S, 0, S - r, 0, r, 0, 0]
+            t.create_polygon(*punti, smooth=True, fill=fondo, outline="")
+            g = S / 5.0
+            rot = self.XO_ROT[tipo]
+            d, pp = self._xo_assi(rot)
+            meta = 0.65 if tipo == "M" else 2.0
+            spost = -0.4 if tipo == "S" else 0.0                  # il cono sporge: si ricentra
+            x0 = S / 2 - (meta * d[0] + spost * pp[0]) * g
+            y0 = S / 2 - (meta * d[1] + spost * pp[1]) * g
+            self._xo_traccia(t, tipo, x0, y0, rot, g, ORO_CHIARO if scelto or sopra else ORO_MEDIO,
+                             max(1, px(1.6)), "s")
+
+    def _scegli_strumento(self, tipo):
+        self._xo_strumento = None if self._xo_strumento == tipo else tipo
+        for k in self._xo_tessere:
+            self._disegna_tessera(k)
+        self.tela_schema.configure(cursor="crosshair" if self._xo_strumento else "")
+        self._disegna_circuito()
+
+    # --- geometria del circuito (in passi di griglia)
+    def _xo_passo(self):
+        return px(18)
+
+    def _xo_morsetti(self, c):
+        if c["tipo"] == "M":
+            return [(c["x"], c["y"])]
+        d, _ = self._xo_assi(c["rot"])
+        return [(c["x"], c["y"]), (c["x"] + 4 * int(d[0]), c["y"] + 4 * int(d[1]))]
+
+    def _xo_griglia(self, ex, ey):
+        g = self._xo_passo()
+        return int(round(ex / g)), int(round(ey / g))
+
+    def _xo_componente_sotto(self, ex, ey):
+        g = self._xo_passo()
+        for i in range(len(self.circuito["comp"]) - 1, -1, -1):
+            c = self.circuito["comp"][i]
+            d, pp = self._xo_assi(c["rot"])
+            v = np.array([ex / g - c["x"], ey / g - c["y"]])
+            s_, n_ = v @ d, v @ pp
+            lung = 1.4 if c["tipo"] == "M" else 4.0
+            if 0.4 <= s_ <= lung - (0 if c["tipo"] == "M" else 0.4) and -1.1 <= n_ <= 0.9:
+                return ("comp", i)
+        for i, (x1, y1, x2, y2) in enumerate(self.circuito["fili"]):
+            P = np.array([ex / g, ey / g]); A = np.array([x1, y1], float); B = np.array([x2, y2], float)
+            AB = B - A
+            t = 0 if not AB.any() else np.clip((P - A) @ AB / (AB @ AB), 0, 1)
+            if np.hypot(*(A + t * AB - P)) < 0.35:
+                return ("filo", i)
+        return None
+
+    def _xo_nome_nuovo(self, tipo):
+        if tipo == "M":
+            return ""
+        if tipo == "G":
+            return "Vin"
+        usati = {c["nome"] for c in self.circuito["comp"]}
+        if tipo == "S":
+            for nome in ("Woofer", "Mid", "Tweeter"):
+                if nome not in usati:
+                    return nome
+        k = 1
+        while f"{tipo}{k}" in usati:
+            k += 1
+        return f"{tipo}{k}"
+
+    # --- mouse
+    def _xo_premi(self, e):
+        g = self._xo_passo()
+        if self._xo_strumento:
+            tipo = self._xo_strumento
+            rot = self.XO_ROT[tipo]
+            d, _ = self._xo_assi(rot)
+            meta = 0.65 if tipo == "M" else 2.0
+            x, y = int(round(e.x / g - meta * d[0])), int(round(e.y / g - meta * d[1]))
+            self.circuito["comp"].append({"tipo": tipo, "x": x, "y": y, "rot": rot,
+                                          "nome": self._xo_nome_nuovo(tipo)})
+            self._scegli_strumento(tipo)            # ripremendo si spegne
+            self._xo_cambiato()
+            return
+        sotto = self._xo_componente_sotto(e.x, e.y)
+        if sotto and sotto[0] == "comp":
+            c = self.circuito["comp"][sotto[1]]
+            self._xo_azione = ("sposta", sotto[1], e.x / g - c["x"], e.y / g - c["y"], False)
+        else:
+            self._xo_azione = ("filo", self._xo_griglia(e.x, e.y), None)
+
+    def _xo_trascina(self, e):
+        a = self._xo_azione
+        if a is None:
+            return
+        g = self._xo_passo()
+        if a[0] == "sposta":
+            c = self.circuito["comp"][a[1]]
+            x, y = int(round(e.x / g - a[2])), int(round(e.y / g - a[3]))
+            if (x, y) != (c["x"], c["y"]):
+                c["x"], c["y"] = x, y
+                self._xo_azione = a[:4] + (True,)
+                self._disegna_circuito()
+        else:
+            self._xo_azione = ("filo", a[1], self._xo_griglia(e.x, e.y))
+            self._disegna_circuito()
+
+    def _xo_rilascia(self, e):
+        a, self._xo_azione = self._xo_azione, None
+        if a is None:
+            return
+        if a[0] == "sposta":
+            if a[4]:
+                self._xo_cambiato()
+            return
+        if a[2] and a[2] != a[1]:
+            self.circuito["fili"] += [list(s) for s in self._xo_segmenti(a[1], a[2])]
+            self._xo_cambiato()
+        else:
+            self._disegna_circuito()
+
+    @staticmethod
+    def _xo_segmenti(p1, p2):
+        """Filo a L: prima in orizzontale, poi in verticale."""
+        (x1, y1), (x2, y2) = p1, p2
+        seg = []
+        if x1 != x2:
+            seg.append((x1, y1, x2, y1))
+        if y1 != y2:
+            seg.append((x2, y1, x2, y2))
+        return seg
+
+    def _xo_ruota(self, e):
+        sotto = self._xo_componente_sotto(e.x, e.y)
+        if sotto and sotto[0] == "comp":
+            c = self.circuito["comp"][sotto[1]]
+            c["rot"] = (c["rot"] + 1) % 4
+            self._xo_cambiato()
+
+    def _xo_elimina(self, e):
+        if self._xo_strumento:
+            self._scegli_strumento(self._xo_strumento)
+            return
+        sotto = self._xo_componente_sotto(e.x, e.y)
+        if sotto:
+            del self.circuito["comp" if sotto[0] == "comp" else "fili"][sotto[1]]
+            self._xo_sotto = None
+            self._xo_cambiato()
+
+    def _xo_muovi(self, e):
+        sotto = None if e is None or self._xo_strumento else self._xo_componente_sotto(e.x, e.y)
+        if sotto != self._xo_sotto:
+            self._xo_sotto = sotto
+            self.tela_schema.configure(cursor="crosshair" if self._xo_strumento else
+                                       "fleur" if sotto and sotto[0] == "comp" else "")
+            self._disegna_circuito()
+
+    def _xo_cambiato(self):
+        self._disegna_circuito()
+        self._aggiorna_nome()
+
+    def _disegna_circuito(self):
+        with tema(self._tema_xo):
+            t = self.tela_schema
+            t.delete("all")
+            g = self._xo_passo()
+            w, h = t.winfo_width(), t.winfo_height()
+            lw = max(1, px(1.8))
+            for gx in range(1, int(w / g) + 1):              # puntini della griglia
+                for gy in range(1, int(h / g) + 1):
+                    t.create_rectangle(gx * g, gy * g, gx * g + 1, gy * g + 1, fill="#1a2d50", outline="")
+            conta = {}
+            for x1, y1, x2, y2 in self.circuito["fili"]:
+                for q in ((x1, y1), (x2, y2)):
+                    conta[q] = conta.get(q, 0) + 1
+            for c in self.circuito["comp"]:
+                for q in self._xo_morsetti(c):
+                    conta[q] = conta.get(q, 0) + 1
+            for i, (x1, y1, x2, y2) in enumerate(self.circuito["fili"]):
+                acceso = self._xo_sotto == ("filo", i)
+                t.create_line(x1 * g, y1 * g, x2 * g, y2 * g, fill=ORO_CHIARO if acceso else ORO_MEDIO,
+                              width=lw * (2 if acceso else 1), capstyle="round")
+            for i, c in enumerate(self.circuito["comp"]):
+                acceso = self._xo_sotto == ("comp", i) or (self._xo_azione or ("",))[0:2] == ("sposta", i)
+                self._xo_traccia(t, c["tipo"], c["x"] * g, c["y"] * g, c["rot"], g,
+                                 ORO_CHIARO if acceso else ORO_MEDIO, lw, "c")
+                if c["nome"]:
+                    d, pp = self._xo_assi(c["rot"])
+                    lato = -2.3 if c["tipo"] == "S" else -1.05
+                    cx = (c["x"] + 2 * d[0] + lato * pp[0]) * g
+                    cy = (c["y"] + 2 * d[1] + lato * pp[1]) * g
+                    anc = "center" if pp[0] == 0 else ("w" if (lato * pp[0]) > 0 else "e")
+                    t.create_text(cx, cy, text=c["nome"], fill=ORO, font=self.f_mono_p, anchor=anc)
+            for (x, y) in list(conta):                       # punto a metà di un filo = nodo a T
+                for x1, y1, x2, y2 in self.circuito["fili"]:
+                    if (x1 == x2 == x and min(y1, y2) < y < max(y1, y2)) or \
+                       (y1 == y2 == y and min(x1, x2) < x < max(x1, x2)):
+                        conta[(x, y)] += 2
+            r = max(2, px(3))
+            for (x, y), n in conta.items():
+                if n >= 3:                                     # nodo: pallino pieno
+                    t.create_oval(x * g - r, y * g - r, x * g + r, y * g + r, fill=ORO_MEDIO, outline="")
+                elif n == 1:                                   # morsetto libero: cerchietto
+                    t.create_oval(x * g - r, y * g - r, x * g + r, y * g + r, outline=ORO_MEDIO,
+                                  fill=NERO, width=1)
+            a = self._xo_azione
+            if a and a[0] == "filo" and a[2]:                  # filo che si sta tirando
+                for x1, y1, x2, y2 in self._xo_segmenti(a[1], a[2]):
+                    t.create_line(x1 * g, y1 * g, x2 * g, y2 * g, fill=ORO_CHIARO, width=lw, dash=(4, 3))
+            if not self.circuito["comp"] and not self.circuito["fili"]:
+                t.create_text(w / 2, h / 2, fill=ARGENTO_SC, font=self.f_mono_p, justify="center",
+                              text="clic su un simbolo a sinistra, poi clic qui per posizionarlo\n"
+                                   "trascina un componente = sposta · trascina dal vuoto = filo\n"
+                                   "doppio clic = ruota · tasto destro = elimina")
 
     def _cambia_scheda(self):
         """Mostra la pagina della scheda scelta in alto."""
@@ -4315,7 +4566,9 @@ class App(tk.Tk):
         el = {"ts": {nome: {par: ve[f"{nome}_{par}"].get() for par, _u in CAMPI_TS}
                      for nome in ("Woofer", "Midwoofer", "Tweeter")},
               "cassa": {k: ve[f"cassa_{k}"].get() for k in ("Qa", "Ql", "Qtc ob.")},
-              "file": {}}
+              "file": {},
+              "circuito": {"comp": [dict(c) for c in getattr(self, "circuito", {}).get("comp", [])],
+                           "fili": [list(f) for f in getattr(self, "circuito", {}).get("fili", [])]}}
         for nome in ("Woofer", "Midwoofer", "Tweeter"):
             for tipo in ("FRD", "ZMA"):
                 if ve.get(f"{nome}_{tipo}_percorso"):
@@ -4365,6 +4618,11 @@ class App(tk.Tk):
                 ve[f"stl_{k}"] = percorso
             if k in getattr(self, "anteprime_stl", {}):
                 self._anteprima_stl(k, None, "Oltremare")
+        circ = el.get("circuito") or {}
+        self.circuito = {"comp": [dict(c) for c in circ.get("comp", [])],
+                         "fili": [list(f) for f in circ.get("fili", [])]}
+        if hasattr(self, "tela_schema"):
+            self._disegna_circuito()
         self._programma_elettrica()
 
     @staticmethod
