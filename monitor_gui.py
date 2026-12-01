@@ -4521,11 +4521,15 @@ class App(tk.Tk):
     def _xo_pos_etichetta(self, c):
         g = self._xo_passo()
         d, pp = self._xo_assi(c["rot"])
+        if pp[0] == 0:                       # componente orizzontale: testo sopra (o sotto), staccato
+            lato = -2.3 if c["tipo"] == "S" else -0.7
+            cx = (c["x"] + 2 * d[0]) * g
+            cy = (c["y"] + lato * pp[1]) * g
+            return cx, cy, ("s" if lato * pp[1] < 0 else "n")
         lato = -2.3 if c["tipo"] == "S" else -1.05
         cx = (c["x"] + 2 * d[0] + lato * pp[0]) * g
         cy = (c["y"] + 2 * d[1] + lato * pp[1]) * g
-        anc = "center" if pp[0] == 0 else ("w" if (lato * pp[0]) > 0 else "e")
-        return cx, cy, anc
+        return cx, cy, ("w" if (lato * pp[0]) > 0 else "e")
 
     def _xo_testo_valore(self, c):
         if c["tipo"] == "S":
@@ -4690,7 +4694,7 @@ class App(tk.Tk):
                     val = self._xo_testo_valore(c)
                     testo = c["nome"] if c["tipo"] == "S" else f"{c['nome']}\n{val}"
                     t.create_text(cx, cy, text=testo, fill=ORO, font=self.f_mono_p, anchor=anc,
-                                  justify="center" if anc == "center" else "left" if anc == "w" else "right")
+                                  justify="left" if anc == "w" else "right" if anc == "e" else "center")
             for (x, y) in list(conta):                       # punto a metà di un filo = nodo a T
                 for x1, y1, x2, y2 in self.circuito["fili"]:
                     if (x1 == x2 == x and min(y1, y2) < y < max(y1, y2)) or \
