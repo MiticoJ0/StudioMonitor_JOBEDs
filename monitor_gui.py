@@ -5156,6 +5156,8 @@ class App(tk.Tk):
         if not modi and self._ultimi_modi is not None:
             # numeri vecchi: il tasto RICALCOLA si accende finché non lo premi
             self._modi_vecchi.set("si" if firma != getattr(self, "_firma_modi", None) else "")
+            if self.pannello_scelto:               # la sezione del pannello si aggiorna subito
+                self.after_idle(self._disegna_pannello)
             self._ridisegna_3d()
             return
         self._firma_modi = firma
