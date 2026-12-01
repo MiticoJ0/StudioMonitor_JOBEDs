@@ -2644,6 +2644,7 @@ class App(tk.Tk):
         self._carico_slide = False
         self.nome_config = None
         self._istantanea = self.configurazione()
+        self._storia, self._indice, self._ripristinando = [], -1, False
 
         # parti nascoste nella vista 3D e modalità "nascondi"
         self.nascosti, self.selezionati = set(), set()
@@ -2771,6 +2772,10 @@ class App(tk.Tk):
         for colore in (T("#3a2e12"), ORO_MEDIO, T("#3a2e12")):
             tk.Frame(self, bg=colore, height=1).pack(fill="x", padx=14)
         self.bind_all("<Control-s>", lambda _e: self._salva())
+        for tasti in ("<Control-z>", "<Control-Z>"):
+            self.bind_all(tasti, self._annulla)
+        for tasti in ("<Control-y>", "<Control-Y>", "<Control-Shift-z>", "<Control-Shift-Z>"):
+            self.bind_all(tasti, self._ripeti)
         self.protocol("WM_DELETE_WINDOW", self._chiudi_programma)
 
     def configurazione(self):
@@ -4316,8 +4321,45 @@ class App(tk.Tk):
             self.etichetta_stato.config(fg=ROSSO_ERR)
             self.stato.set(f"Errore nel calcolo: {type(errore).__name__}: {errore}")
 
+    # ------------------------------------------------ annulla / ripeti (Ctrl+Z / Ctrl+Y)
+    def _registra_storia(self):
+        """Dopo ogni modifica salva lo stato nella cronologia (fino a 200 passi).
+        Uno stato appena ripristinato con Ctrl+Z/Ctrl+Y non si registra di nuovo."""
+        if self._ripristinando:
+            self._ripristinando = False
+            return
+        stato = self.configurazione()
+        if self._storia and stato == self._storia[self._indice]:
+            return
+        del self._storia[self._indice + 1:]           # una modifica nuova cancella i "ripeti"
+        self._storia.append(stato)
+        if len(self._storia) > 200:
+            self._storia.pop(0)
+        self._indice = len(self._storia) - 1
+
+    def _annulla(self, _e=None):
+        self._vai_alla_storia(-1)
+        return "break"
+
+    def _ripeti(self, _e=None):
+        self._vai_alla_storia(+1)
+        return "break"
+
+    def _vai_alla_storia(self, passo):
+        if self._aggiornamento_pendente:              # prima registra la modifica in corso
+            self.after_cancel(self._aggiornamento_pendente)
+            self._aggiornamento_pendente = None
+            self._registra_storia()
+        nuovo = self._indice + passo
+        if not 0 <= nuovo < len(self._storia):
+            return
+        self._indice = nuovo
+        self._ripristinando = True
+        self.applica_configurazione(self._storia[nuovo])
+
     def aggiorna(self):
         self._aggiornamento_pendente = None
+        self._registra_storia()
         self._aggiorna_nome()
 
         attivo = MATERIALI[self.materiale.get()]["stampabile"]
