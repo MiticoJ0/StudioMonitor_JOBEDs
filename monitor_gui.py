@@ -2109,9 +2109,12 @@ C_ARIA = 343.0                      # velocità del suono nell'aria [m/s]
 VINCOLI = ["Pareti reali", "Incastrati", "Appoggiati"]
 # "Pareti reali": i bordi esterni sono incastri ELASTICI. La parete accanto (stesso
 # spessore, campata L nella direzione della profondità del pannello) resiste alla
-# rotazione con k = 3 D_adiacente / L (trave con l'altro estremo appoggiato).
+# rotazione con k = K · D_adiacente / L. La teoria delle travi darebbe K = 3–4; il
+# valore K = 15 è tarato sul modello Ansys della cassa (free-air, pareti 20 mm con
+# guscio 5 e celle 50/2: primo modo del frontale 474,5 Hz), perché lo spigolo con
+# la sua zona piena irrigidisce più di una semplice trave.
 # I bordi sui rinforzi interni restano appoggi. Si calcola alle differenze finite.
-K_PARETE = 3.0
+K_PARETE = 15.0
 METODI = ["Rayleigh", "Differenze finite"]
 COLORI_ALTRI = {"Aria interna": "#b388ff", "Porta reflex": "#ffb74d"}
 
@@ -2162,6 +2165,40 @@ def bande_fori(h, g, E, rho, nu, D, ms, r_foro, r_flangia, perimetri, densita, w
         mc = rho * (h - hc) + rho * densita * hc
         bande.append((max(r1, r_foro), r_flangia, Dc / D, mc / ms))
     return bande
+
+
+def rigidezza_taglio(h, g, E, nu, stampabile, tipo, densita, w, cella):
+    """Rigidezza a taglio trasversale S [N/m] della parete (unità SI).
+    Sandwich: S = G_c d² / h_c, con d = h - g distanza tra i piani medi dei gusci
+    e h_c = h - 2g il nucleo. Modulo a taglio del nucleo G_c:
+        Celle : costole verticali che lavorano a taglio     -> G_c = G·w/s
+        Grid  : pareti a ±45° (taglio per metà)             -> G_c = G·φ/2
+        Gyroid: reticolo a flessione (Gibson-Ashby)         -> G_c = 3/8·E·φ²
+    Parete piena: S = 5/6·G·h (Mindlin)."""
+    G = E / (2 * (1 + nu))
+    g = min(g, h / 2)
+    hc = h - 2 * g
+    if not stampabile or hc <= 1e-6:
+        return 5 / 6 * G * h
+    if tipo == "Celle":
+        Gc = G * min(w / cella, 1.0)
+    elif tipo == "Gyroid":
+        Gc = 3 / 8 * E * densita ** 2
+    else:
+        Gc = G * densita / 2
+    Gc = max(Gc, 1e-3 * G)
+    return Gc * (h - g) ** 2 / hc
+
+
+def corregge_taglio(f, D, ms, S):
+    """Frequenza corretta per la deformazione a taglio del nucleo (sandwich):
+    1/ω² = 1/ω_flessione² + 1/ω_taglio²,  con ω_taglio² = S k²/m'' e il numero
+    d'onda k dal modo a flessione (k² = ω √(m''/D)):
+        ω² = ω_f² / (1 + ω_f √(D m'') / S)
+    Nelle pareti stampate a celle larghe il nucleo è poco rigido a taglio e
+    questa correzione abbassa i modi anche del 20-30 %."""
+    w = 2 * np.pi * f
+    return f / np.sqrt(1 + w * np.sqrt(D * ms) / S)
 
 
 def modi_piastra(a, b, D, ms, nu, vincolo="Appoggiati", n_max=5):
@@ -2512,6 +2549,12 @@ def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None, fori_pannelli=N
     globali = {"guscio": p["guscio"], "tipo": p["tipo_infill"], "infill": p["infill"],
                "linea": p["linea"], "cella": p["cella"]}
 
+    def taglio(faccia):
+        prm = custom.get(faccia, globali)
+        return rigidezza_taglio(t / 1000, prm["guscio"] / 1000, p["E"] * 1e9, p["nu"],
+                                MATERIALI[p["materiale"]]["stampabile"], prm["tipo"],
+                                prm["infill"] / 100, prm["linea"] / 1000, prm["cella"] / 1000)
+
     def rigidezza(faccia):
         prm = custom.get(faccia, globali)
         return rigidezza_parete(t / 1000, prm["guscio"] / 1000, p["E"] * 1e9, p["rho"], p["nu"],
@@ -2584,6 +2627,7 @@ def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None, fori_pannelli=N
             campi_b = campi_pannello(dim[ib], t, rinf_f, ib, cateto_eff(dim[ia]))
             multipli = len(campi_a) * len(campi_b) > 1
             D, ms = rigidezza(faccia)
+            S = taglio(faccia)
             prm_f, cfg_f = custom.get(faccia, globali), fori_pannelli.get(faccia, {})
             if MATERIALI[p["materiale"]]["stampabile"] and (cfg_f.get("perimetri", 0) or cfg_f.get("densita", 0)):
                 fori = [(u, v, r, rf, M, db, [(r0 * 1000, r1 * 1000, kD, km) for r0, r1, kD, km in bande_fori(
@@ -2635,12 +2679,14 @@ def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None, fori_pannelli=N
                                       "FD per la camera" if molle else "FD per il rinforzo")
                         for f, k in modi_piastra_fd(a, b, D, ms, p["vincolo"], dentro, molle=molle,
                                                     corone=corone, linee=linee, bordi=bordi):
+                            f = corregge_taglio(f, D, ms, S)
                             modi.append((f, f"{etichetta_faccia}{campo}{extra} ({metodo_txt}, modo {k}) "
                                             f"{a * 1000:.0f}×{b * 1000:.0f} mm"))
                         continue
                     for f, m, n in modi_piastra(a, b, D, ms, p["nu"], p["vincolo"]):
                         if fori_campo:
                             f *= fattore_fori(a, b, fori_campo, m, n, p["nu"], p["vincolo"], ms)
+                        f = corregge_taglio(f, D, ms, S)
                         foro = ""
                         if fori_campo:
                             foro = " con fori e driver" if any(d[4] > 0 for d in fori_campo) else " con fori"
