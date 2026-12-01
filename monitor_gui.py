@@ -3675,8 +3675,9 @@ class App(tk.Tk):
 
         # --- driver: parametri T/S e file FRD / ZMA
         c = Cornice(corpo, raggio=14, margine=4)
-        c.grid(row=0, column=2, rowspan=2, sticky="nsew", pady=(0, 8))
+        c.grid(row=0, column=2, rowspan=3, sticky="nsew")
         TitoloCerchi(c.interno, "DRIVER", self.f_titolo, 18).pack(anchor="w", pady=(0, 6))
+        self.anteprime_stl = {}
         for i, nome in enumerate(("Woofer", "Midwoofer", "Tweeter"), start=1):
             self._sezione_driver_el(c.interno, i, nome)
 
@@ -3717,23 +3718,6 @@ class App(tk.Tk):
             CellaValore(f, self.ve["comp_" + nome], self.f_numero, 70).grid(row=r, column=1, padx=(8, 4), pady=4)
             self._etichetta(f, unita, font=self.f_mono_p).grid(row=r, column=2, sticky="w")
 
-        c = Cornice(corpo, raggio=12, margine=3)
-        c.grid(row=2, column=2, sticky="nsew")
-        f = c.interno
-        TitoloCerchi(f, "DRIVERS", self.f_titolo, 15).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
-        self.anteprime_stl = {}
-        for j, (nome, tipo) in enumerate([("WOOFER", "woofer"), ("MID", "medio"), ("TWEETER", "tweeter")]):
-            f.columnconfigure(j, weight=1)
-            col = self._frame(f)
-            col.grid(row=1, column=j, sticky="nsew", padx=6)
-            self._etichetta(col, nome, font=self.f_etichetta).pack(pady=(0, 6))
-            riq = Cornice(col, raggio=10, margine=2)
-            riq.pack(fill="both", expand=True)
-            tela = tk.Canvas(riq.interno, bg=NERO, highlightthickness=0, bd=0, width=px(130), height=px(100))
-            tela.pack(fill="both", expand=True)
-            tema_t = TEMA
-            tela.bind("<Configure>", lambda e, n=nome, t=tipo, tt=tema_t: self._anteprima_stl(n, t, tt))
-            self.anteprime_stl[nome] = tela
 
     def _stile_grafico_el(self, ax):
         """Grafico della risposta: assi su fondo avorio, griglia dorata leggera."""
@@ -3788,7 +3772,7 @@ class App(tk.Tk):
         sez.columnconfigure(1, weight=0)
         sez.columnconfigure(3, weight=1)
         file_f = self._frame(sez)                     # subito dopo la tabella dei T/S
-        file_f.grid(row=1, column=1, sticky="nw", padx=(22, 0), pady=(4, 0))
+        file_f.grid(row=1, column=1, sticky="nw", padx=(10, 0), pady=(4, 0))
         riga = self._frame(file_f)
         riga.pack(anchor="e")
         self._etichetta(riga, "CARICA", font=self.f_mono_p).pack(side="left", padx=(0, 6))
@@ -3801,7 +3785,7 @@ class App(tk.Tk):
         # ancora a destra: il modello STL del driver (anteprima nel riquadro DRIVERS in basso)
         chiave_stl = {"Woofer": "WOOFER", "Midwoofer": "MID", "Tweeter": "TWEETER"}[nome]
         stl_f = self._frame(sez)
-        stl_f.grid(row=1, column=2, sticky="nw", padx=(22, 0), pady=(4, 0))
+        stl_f.grid(row=1, column=2, sticky="nw", padx=(12, 0), pady=(4, 0))
         Pulsante(stl_f, "CARICA STL", self.f_piccolo, 96,
                  comando=lambda k=chiave_stl: self._carica_stl(k)).pack(anchor="w")
         self.ve[f"stl_nome_{chiave_stl}"] = tk.StringVar(value="nessun file")
@@ -3809,13 +3793,24 @@ class App(tk.Tk):
         r_stl.pack(anchor="w", pady=(6, 0))
         self._etichetta(r_stl, "STL:", font=self.f_mono_p).pack(side="left")
         tk.Label(r_stl, textvariable=self.ve[f"stl_nome_{chiave_stl}"], bg=NERO, fg=ARGENTO_SC,
-                 font=self.f_mono_p, width=16, anchor="w").pack(side="left", padx=(6, 0))
+                 font=self.f_mono_p, width=10, anchor="w").pack(side="left", padx=(5, 0))
+        # anteprima del modello, sulla stessa riga del driver
+        riq = Cornice(sez, raggio=10, margine=2)
+        riq.grid(row=0, column=3, rowspan=2, sticky="nsew", padx=(10, 0))
+        sez.columnconfigure(3, weight=1, minsize=px(124))
+        tela = tk.Canvas(riq.interno, bg=NERO, highlightthickness=0, bd=0, width=px(104), height=px(96))
+        tela.pack(fill="both", expand=True)
+        tipo_icona = {"Woofer": "woofer", "Midwoofer": "medio", "Tweeter": "tweeter"}[nome]
+        tema_t = TEMA
+        tela.bind("<Configure>", lambda e, k=chiave_stl, t=tipo_icona, tt=tema_t: self._anteprima_stl(k, t, tt))
+        self.anteprime_stl[chiave_stl] = tela
+        self._tendine[nome]["stl"] = riq
         for tipo in ("FRD", "ZMA"):
             r = self._frame(file_f)
             r.pack(anchor="w", pady=(4, 0))
             self._etichetta(r, f"{tipo}:", font=self.f_mono_p).pack(side="left")
             tk.Label(r, textvariable=self.ve[f"{nome}_{tipo}"], bg=NERO, fg=ARGENTO_SC, font=self.f_mono_p,
-                     width=18, anchor="w").pack(side="left", padx=(6, 0))
+                     width=12, anchor="w").pack(side="left", padx=(5, 0))
 
     def _carica_file_driver(self, nome, tipo):
         """Sceglie il file FRD (risposta) o ZMA (impedenza) di un driver.
@@ -3862,8 +3857,10 @@ class App(tk.Tk):
         for altro, t2 in self._tendine.items():
             if aperta and not t2["aperta"]:
                 t2["griglia"].grid_remove()
+                t2["stl"].grid_remove()
             else:
                 t2["griglia"].grid()
+                t2["stl"].grid()
 
     def _programma_elettrica(self):
         if getattr(self, "_attesa_el", None):
@@ -4078,12 +4075,10 @@ class App(tk.Tk):
             w, h = tela.winfo_width(), tela.winfo_height()
             if w < 10 or h < 10:
                 return
-            img = immagine_stl(tri, w, h - px(16), NERO, "#c9a86a")
+            img = immagine_stl(tri, w, h, NERO, "#c9a86a")
             tela.delete("all")
             tela._img = ImageTk.PhotoImage(img)
             tela.create_image(0, 0, image=tela._img, anchor="nw")
-            tela.create_text(w / 2, h - px(8), text=Path(self.ve[f"stl_{nome}"]).name, fill=ARGENTO_SC,
-                             font=self.f_mono_p)
 
     def _icona_driver(self, tela, tipo, nome_tema):
         """Disegno segnaposto del driver nel riquadro STL (cerchi concentrici)."""
