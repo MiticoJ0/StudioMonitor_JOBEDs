@@ -2323,8 +2323,8 @@ def disegna_spettro(ax, fc1, fc2, modi):
     # serve a rendere gli angoli circolari e non ellittici.
     fig = ax.figure
     h_px = fig.get_figheight() * fig.dpi
-    if h_px > 120:                                    # spazio fisso per 1', 2' e scritte
-        fig.subplots_adjust(top=1 - 26 / h_px, bottom=46 / h_px, left=14 / (fig.get_figwidth() * fig.dpi),
+    if h_px > 120:                                    # spazio fisso per i tasti in alto e le scritte
+        fig.subplots_adjust(top=1 - 40 / h_px, bottom=46 / h_px, left=14 / (fig.get_figwidth() * fig.dpi),
                             right=1 - 14 / (fig.get_figwidth() * fig.dpi))
     bb = ax.get_window_extent()
     aspetto = bb.width / bb.height if bb.height > 0 else 3.0
@@ -4475,14 +4475,14 @@ class App(tk.Tk):
         self._aggiorna_campi_rinforzi()
         self._stato_menu_pannello()
 
-    def _ciclico(self, genitore, variabile, opzioni):
+    def _ciclico(self, genitore, variabile, opzioni, prefisso=""):
         """Pulsante compatto che mostra il valore e a ogni clic passa al successivo."""
-        larghezza = max(tkfont.Font(root=self, font=self.f_piccolo).measure(o) for o in opzioni) + 34
-        pulsante = Pulsante(genitore, variabile.get() + " ▸", self.f_piccolo, larghezza,
+        larghezza = max(tkfont.Font(root=self, font=self.f_piccolo).measure(prefisso + o) for o in opzioni) + 34
+        pulsante = Pulsante(genitore, prefisso + variabile.get() + " ▸", self.f_piccolo, larghezza,
                             comando=lambda: variabile.set(opzioni[(list(opzioni).index(variabile.get()) + 1)
                                                                   % len(opzioni)]))
         traccia = variabile.trace_add("write", lambda *_: pulsante.winfo_exists() and
-                                      pulsante.imposta_testo(variabile.get() + " ▸"))
+                                      pulsante.imposta_testo(prefisso + variabile.get() + " ▸"))
         pulsante.bind("<Destroy>", lambda _e: Pulsante._stacca(variabile, traccia), add="+")
         return pulsante
 
@@ -4743,8 +4743,7 @@ class App(tk.Tk):
         # menu a tendina del metodo di calcolo dei modi dei pannelli
         testa_sp = self._frame(interno)               # bordi dei pannelli e metodo, in alto a sinistra
         testa_sp.place(x=6, y=4)
-        self._etichetta(testa_sp, "Bordi", font=self.f_mono_p).pack(side="left", padx=(2, 6))
-        self._ciclico(testa_sp, self.vincolo, VINCOLI).pack(side="left")
+        self._ciclico(testa_sp, self.vincolo, VINCOLI, prefisso="Bordi: ").pack(side="left")
         self.p_metodo = Pulsante(testa_sp, f"Metodo: {self.metodo.get()}  ▾", self.f_piccolo, 0,
                                  comando=self._menu_metodo)
         self.p_metodo.pack(side="left", padx=(10, 0))
