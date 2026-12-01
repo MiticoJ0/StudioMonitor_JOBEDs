@@ -238,6 +238,59 @@ def immagine_arrotondata(w, h, raggio, strati, riempimento, sfondo=NERO):
     return ImageTk.PhotoImage(pil_arrotondata(w, h, raggio, strati, riempimento, sfondo))
 
 
+_CACHE_CERCHI = {}
+
+
+def immagine_cerchio(diametro, colore, sfondo=NERO, ss=4):
+    """Pallino pieno antialiasato (PhotoImage), con un filo più chiaro sul bordo."""
+    chiave = (diametro, colore, sfondo)
+    if chiave not in _CACHE_CERCHI:
+        n = diametro * ss
+        img = Image.new("RGB", (n, n), sfondo)
+        d = ImageDraw.Draw(img)
+        d.ellipse([0, 0, n - 1, n - 1], fill=ORO_CHIARO)
+        d.ellipse([ss, ss, n - 1 - ss, n - 1 - ss], fill=colore)
+        _CACHE_CERCHI[chiave] = img.resize((diametro, diametro), Image.LANCZOS)
+    return ImageTk.PhotoImage(_CACHE_CERCHI[chiave])
+
+
+class TitoloCerchi(tk.Canvas):
+    """Titolo a lettere cerchiate (come 🅜🅞🅝🅘🅣🅞🅡): ogni lettera nera su un pallino
+    dorato, spazi e cifre normali in oro. Il pallino è disegnato con Pillow e la
+    lettera con il font dei titoli, così funziona con qualsiasi font installato.
+    '\n' nel testo va a capo."""
+
+    def __init__(self, genitore, testo, font, diametro=22, colore=ORO, giustifica="left"):
+        super().__init__(genitore, bg=NERO, highlightthickness=0, bd=0)
+        self._immagini = []
+        f_lettera = tkfont.Font(family=font[0], size=-int(round(diametro * 0.68)), weight="bold")
+        f_altro = tkfont.Font(family=font[0], size=-int(round(diametro * 0.72)), weight="bold")
+        passo, spazio, interlinea = diametro + 2, int(diametro * 0.55), diametro + 4
+        righe = testo.split("\n")
+        larghezze = []
+        for riga in righe:
+            larghezze.append(sum(passo if ch.isalpha() else spazio if ch == " " else f_altro.measure(ch) + 2
+                                 for ch in riga))
+        L = max(larghezze)
+        for i, riga in enumerate(righe):
+            x = (L - larghezze[i]) / 2 if giustifica == "center" else 0
+            y = i * interlinea
+            for ch in riga:
+                if ch.isalpha():
+                    im = immagine_cerchio(diametro, colore)
+                    self._immagini.append(im)
+                    self.create_image(x, y, image=im, anchor="nw")
+                    self.create_text(x + diametro / 2, y + diametro / 2 + 0.5, text=ch.upper(),
+                                     fill=NERO, font=f_lettera)
+                    x += passo
+                elif ch == " ":
+                    x += spazio
+                else:
+                    self.create_text(x, y + diametro / 2, text=ch, fill=ORO, font=f_altro, anchor="w")
+                    x += f_altro.measure(ch) + 2
+        self.configure(width=L, height=len(righe) * interlinea - 4)
+
+
 def immagine_linguetta(w, h, raggio, strati, riempimento):
     """Linguetta stile foglio Excel: lato superiore aperto, angoli in basso arrotondati."""
     extra = raggio + len(strati) + 2
@@ -1975,9 +2028,9 @@ class App(tk.Tk):
 
         ft = primo_font_disponibile(self, FONT_TITOLI)
         fn = primo_font_disponibile(self, FONT_NUMERI)
-        self.f_etichetta = (ft, 11)
+        self.f_etichetta = (ft, 11, "bold")
         self.f_titolo = (ft, 12, "bold")
-        self.f_numero = (fn, 11)
+        self.f_numero = (fn, 11, "bold")
         self.f_risultato = (fn, 12, "bold")
         self.f_pulsante = (ft, 10, "bold")
         self.f_piccolo = (ft, 9, "bold")
@@ -2103,7 +2156,7 @@ class App(tk.Tk):
     def _barra_superiore(self):
         barra = self._frame(self)
         barra.pack(fill="x", padx=14, pady=(10, 8))
-        self._etichetta(barra, "CONFIGURAZIONE", font=self.f_titolo).pack(side="left", padx=(4, 12))
+        TitoloCerchi(barra, "CONFIGURAZIONE", self.f_titolo, 22).pack(side="left", padx=(4, 12))
         self.p_config = Pulsante(barra, "senza nome  ▾", self.f_pulsante, 240,
                                  comando=self._menu_configurazioni)
         self.p_config.pack(side="left")
@@ -2574,7 +2627,7 @@ class App(tk.Tk):
             w.destroy()
         cv = self._variabili_custom(faccia)
         piccolo = self.f_piccolo
-        self._etichetta(f, NOMI_FACCE[faccia].upper(), font=self.f_pulsante).grid(
+        TitoloCerchi(f, NOMI_FACCE[faccia].upper().replace(" ", "\n", 1), self.f_titolo, 16).grid(
             row=0, column=0, columnspan=2, sticky="w")
         Spunta(f, "Custom infill", cv["attivo"], self.f_etichetta).grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(6, 4))
@@ -3094,7 +3147,7 @@ class App(tk.Tk):
         f = cornice.interno
         testa = self._frame(f)
         testa.pack(fill="x")
-        self._etichetta(testa, "PANNELLI DI\nRINFORZO", font=self.f_pulsante, justify="left").pack(side="left")
+        TitoloCerchi(testa, "PANNELLI DI\nRINFORZO", self.f_titolo, 17).pack(side="left")
         Pulsante(testa, "+", self.f_pulsante, 30, comando=self._aggiungi_rinforzo).pack(side="right")
 
         # area scorrevole con la rotella
@@ -3289,7 +3342,7 @@ class App(tk.Tk):
         # intestazione: titolo + numero di driver (− n +)
         testa = self._frame(f)
         testa.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
-        self._etichetta(testa, "DRIVER", font=self.f_titolo).pack(side="left")
+        TitoloCerchi(testa, "DRIVER", self.f_titolo, 20).pack(side="left")
         Pulsante(testa, "+", self.f_pulsante, 30, comando=lambda: self._cambia_numero_driver(+1),
                  stato="normal" if self.n_driver.get() < MAX_DRIVER else "disabled").pack(side="right")
         tk.Label(testa, text=str(self.n_driver.get()), bg=NERO, fg=ARGENTO,
@@ -3484,7 +3537,7 @@ class App(tk.Tk):
 
         ris = self._frame(f)
         ris.grid(row=3, column=0, sticky="ew", padx=4, pady=(12, 0))
-        self._etichetta(ris, "MODI NATURALI", font=self.f_titolo).grid(
+        TitoloCerchi(ris, "MODI NATURALI", self.f_titolo, 20).grid(
             row=0, column=0, columnspan=4, sticky="w", pady=(0, 4))
         colori = dict(COLORI_MODI, **COLORI_ALTRI)
         for r, gruppo in enumerate(colori, start=1):
