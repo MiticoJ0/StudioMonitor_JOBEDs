@@ -2258,7 +2258,7 @@ _CACHE_FD = {}
 
 
 def modi_piastra_fd(a, b, D, ms, vincolo="Incastrati", dischi=(), n_modi=12, n_lato=30, molle=(),
-                    corone=()):
+                    corone=(), linee=()):
     """Modi di una piastra rettangolare a × b [m] con differenze finite.
     Equazione di Kirchhoff  D ∇⁴w = ω² m'' w  su griglia regolare: stencil a 13
     punti del bilaplaciano; bordo con w = 0 e nodo fantasma speculare (incastro:
@@ -2274,11 +2274,15 @@ def modi_piastra_fd(a, b, D, ms, vincolo="Incastrati", dischi=(), n_modi=12, n_l
     corone: driver che stanno solo in parte nel campo (un rinforzo passa sotto la
     flangia), lista di (uc, vc, raggio foro, raggio flangia, massa della parte nel
     campo): niente disco rigido, la massa si spalma sui nodi della corona.
+    linee: rinforzi intagliati attorno ai driver, lista di (asse 0=u/1=v, coordinata,
+    mezzo spessore) [m]: i nodi sulla linea sono fermi (w = 0) tranne dove c'è la
+    flangia di un driver, dove il rinforzo non tocca il pannello.
     Restituisce lista ordinata di (f [Hz], numero del modo)."""
     chiave = (round(a, 5), round(b, 5), round(D, 6), round(ms, 6), vincolo,
               tuple(tuple(round(x, 5) for x in d) for d in dischi), n_modi, n_lato,
               tuple(tuple(round(x, 6) for x in m) for m in molle),
-              tuple(tuple(round(x, 6) for x in c) for c in corone))
+              tuple(tuple(round(x, 6) for x in c) for c in corone),
+              tuple(tuple(round(x, 6) for x in l) for l in linee))
     if chiave in _CACHE_FD:
         return _CACHE_FD[chiave]
     nx = max(8, int(round(n_lato * a / max(a, b))))
@@ -2352,7 +2356,16 @@ def modi_piastra_fd(a, b, D, ms, vincolo="Incastrati", dischi=(), n_modi=12, n_l
             K[idx, idx] += k / len(idx)
             massa_nodi[idx] += m_tubo / len(idx)
     dischi = dischi_rigidi
-    liberi = np.flatnonzero(vincolato < 0)
+    # rinforzi intagliati: appoggio lungo la loro linea, interrotto sotto le flange
+    if linee:
+        sotto_flange = np.zeros(n, dtype=bool)
+        for uc, vc, _rf, r_fl, *_ in list(dischi) + list(corone):
+            sotto_flange |= (u - uc) ** 2 + (v - vc) ** 2 <= (r_fl * 1.03) ** 2
+        for asse, c, mezzo in linee:
+            coord, h = (u, hx) if asse == 0 else (v, hy)
+            fermo = (np.abs(coord - c) <= max(mezzo, 0.5 * h)) & ~sotto_flange
+            vincolato[fermo & (vincolato < 0)] = -2         # -2 = nodo fermo, nessun grado di libertà
+    liberi = np.flatnonzero(vincolato == -1)
     T = np.zeros((n, len(liberi) + 3 * len(dischi)))
     T[liberi, np.arange(len(liberi))] = 1.0
     for k, (uc, vc, _rf, _rfl, _M, _db) in enumerate(dischi):
@@ -2504,6 +2517,7 @@ def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None, fori_pannelli=N
                         return True
                 return False
             rinf_f = [rf for rf in rinforzi if not tocca_driver(rf)]
+            rinf_intagliati = [rf for rf in rinforzi if rf["k"] in (ia, ib) and tocca_driver(rf)]
             campi_a = campi_pannello(dim[ia], t, rinf_f, ia, cateto_eff(dim[ib]))
             campi_b = campi_pannello(dim[ib], t, rinf_f, ib, cateto_eff(dim[ia]))
             multipli = len(campi_a) * len(campi_b) > 1
@@ -2530,7 +2544,14 @@ def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None, fori_pannelli=N
                     # le camere chiuse sono un appoggio ad anello dentro il pannello: la
                     # correzione di Rayleigh (forma modale fissa) non le può seguire, quindi
                     # i campi con una camera si calcolano sempre alle differenze finite
-                    if p.get("metodo") == "Differenze finite" or molle:
+                    # rinforzi intagliati attorno ai driver che passano in questo campo
+                    linee = []
+                    for rf in rinf_intagliati:
+                        if rf["k"] == ia and a0 < rf["c"] < a0 + a * 1000:
+                            linee.append((0, (rf["c"] - a0) / 1000, rf["sp"] / 2000))
+                        elif rf["k"] == ib and b0 < rf["c"] < b0 + b * 1000:
+                            linee.append((1, (rf["c"] - b0) / 1000, rf["sp"] / 2000))
+                    if p.get("metodo") == "Differenze finite" or molle or linee:
                         # driver come dischi rigidi con la loro massa (solo quelli nel campo)
                         vicini = [d[:6] for d in fori_campo if -d[3] < d[0] < a + d[3] and -d[3] < d[1] < b + d[3]]
                         # disco rigido solo se la flangia sta tutta nel campo; se un
@@ -2539,8 +2560,11 @@ def calcola_modi(p, rinforzi, volume_l, drivers=(), custom=None, fori_pannelli=N
                         corone = [d[:5] for d in vicini if d not in dentro and d[4] > 0]
                         extra = " con driver rigidi" if dentro else ""
                         extra += " e camera" if molle else ""
-                        metodo_txt = "FD" if p.get("metodo") == "Differenze finite" else "FD per la camera"
-                        for f, k in modi_piastra_fd(a, b, D, ms, p["vincolo"], dentro, molle=molle, corone=corone):
+                        extra += " e rinforzo intagliato" if linee else ""
+                        metodo_txt = ("FD" if p.get("metodo") == "Differenze finite" else
+                                      "FD per la camera" if molle else "FD per il rinforzo")
+                        for f, k in modi_piastra_fd(a, b, D, ms, p["vincolo"], dentro, molle=molle,
+                                                    corone=corone, linee=linee):
                             modi.append((f, f"{etichetta_faccia}{campo}{extra} ({metodo_txt}, modo {k}) "
                                             f"{a * 1000:.0f}×{b * 1000:.0f} mm"))
                         continue
@@ -4407,8 +4431,8 @@ class App(tk.Tk):
                 if rf["k"] in (iu, iv):
                     centro = d["_uv"][0] if rf["k"] == iu else d["_uv"][1]
                     if abs(rf["c"] - centro) < d["flangia"] / 2 + rf["sp"] / 2:
-                        avvisi.append(f"{rf['nome']} passa sotto il driver {numero}: va intagliato, "
-                                      f"sul {NOMI_FACCE[d['_faccia']].split()[-1]} non conta come appoggio")
+                        avvisi.append(f"{rf['nome']} passa sotto il driver {numero}: va intagliato attorno al cestello "
+                                      f"(sul {NOMI_FACCE[d['_faccia']].split()[-1]} appoggia solo fuori dalla flangia)")
         if avvisi and not err_d:
             self.stato.set("  ◆  ".join(avvisi))
         if err_r:
