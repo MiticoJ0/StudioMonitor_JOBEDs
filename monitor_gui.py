@@ -224,6 +224,75 @@ def cartella_configurazioni():
     return cartella
 
 
+# ----------------------------------------------------------------------------
+# SCALA DELL'INTERFACCIA
+# Tutto il layout è disegnato per uno schermo di riferimento (96 dpi). SCALA lo
+# ingrandisce o rimpicciolisce in blocco: font (tramite "tk scaling"), grafici
+# matplotlib (seguono tk scaling), caselle, pulsanti, margini e spaziature.
+# main() sceglie SCALA in modo che l'app riempia lo schermo su cui si apre,
+# qualunque sia la risoluzione.
+# ----------------------------------------------------------------------------
+SCALA = 1.0
+
+
+def px(v):
+    """Misura in pixel del layout di riferimento → pixel veri con la SCALA attuale."""
+    return int(round(v * SCALA))
+
+
+def _scala_pad(v):
+    if isinstance(v, (int, float)):
+        return px(v)
+    if isinstance(v, (tuple, list)) and all(isinstance(x, (int, float)) for x in v):
+        return tuple(px(x) for x in v)
+    return v
+
+
+def _installa_scala_spaziature():
+    """grid/pack: padx, pady, ipadx, ipady scritti nel codice sono misure di
+    riferimento; qui vengono moltiplicati per SCALA, così non serve toccare
+    ogni singola chiamata."""
+    if getattr(tk, "_spaziature_scalate", False):
+        return
+    for classe, nome in ((tk.Grid, "grid_configure"), (tk.Pack, "pack_configure")):
+        originale = getattr(classe, nome)
+
+        def nuovo(self, cnf={}, _orig=originale, **kw):
+            for k in ("padx", "pady", "ipadx", "ipady"):
+                if k in kw:
+                    kw[k] = _scala_pad(kw[k])
+            return _orig(self, cnf, **kw)
+        setattr(classe, nome, nuovo)
+        setattr(classe, nome.split("_")[0], nuovo)
+    tk._spaziature_scalate = True
+
+
+def area_di_lavoro(x=0, y=0):
+    """Area utile (senza barra delle applicazioni) del monitor che contiene il
+    punto (x, y), in pixel veri: (larghezza, altezza, dpi). Fuori da Windows: None."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    try:
+        class INFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+        monitor = ctypes.windll.user32.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 2)
+        info = INFO()
+        info.cbSize = ctypes.sizeof(INFO)
+        ctypes.windll.user32.GetMonitorInfoW(monitor, ctypes.byref(info))
+        r = info.rcWork
+        dpi = ctypes.c_uint(96)
+        try:
+            ctypes.windll.shcore.GetDpiForMonitor(monitor, 0, ctypes.byref(dpi), ctypes.byref(ctypes.c_uint()))
+        except (AttributeError, OSError):
+            pass
+        return r.right - r.left, r.bottom - r.top, int(dpi.value) or 96
+    except (AttributeError, OSError):
+        return None
+
+
 def attiva_dpi_per_monitor():
     """Windows: imposta come l'app gestisce la scala dello schermo. Va chiamata
     prima di creare la finestra."""
@@ -535,7 +604,7 @@ class BarraStato(tk.Canvas):
 
     def __init__(self, genitore, variabile, font, larghezza=820):
         super().__init__(genitore, bg=NERO, highlightthickness=0, bd=0, height=1, width=1)
-        self.var, self.font, self.larghezza, self.errore = variabile, font, larghezza, False
+        self.var, self.font, self.larghezza, self.errore = variabile, font, px(larghezza), False
         self._img = None
         variabile.trace_add("write", lambda *_: self.after_idle(self._ridisegna))
 
@@ -555,17 +624,17 @@ class BarraStato(tk.Canvas):
             super().configure(width=1, height=1)
             return
         f = tkfont.Font(root=self, font=self.font)
-        id_t = self.create_text(0, 0, text=testo, font=self.font, anchor="nw", width=self.larghezza - 60)
+        id_t = self.create_text(0, 0, text=testo, font=self.font, anchor="nw", width=self.larghezza - px(60))
         x0, y0, x1, y1 = self.bbox(id_t)
         self.delete(id_t)
-        w, h = min(self.larghezza, x1 - x0 + 64), max(y1 - y0, f.metrics("linespace")) + 14
+        w, h = min(self.larghezza, x1 - x0 + px(64)), max(y1 - y0, f.metrics("linespace")) + px(14)
         fondo = "#d9472b" if self.errore else "#e0662c"
-        self._img = immagine_arrotondata(w, h, 9, [T("#7a2a14"), "#f08a5a"], fondo)
+        self._img = immagine_arrotondata(w, h, px(9), [T("#7a2a14"), "#f08a5a"], fondo)
         super().configure(width=w, height=h)
         self.create_image(0, 0, image=self._img, anchor="nw")
-        self.create_text(22, h / 2, text="⚠", font=(self.font[0], self.font[1] + 3, "bold"), fill="#ffffff")
-        self.create_text(42, h / 2, text=testo, font=self.font, fill="#ffffff", anchor="w",
-                         width=self.larghezza - 60)
+        self.create_text(px(22), h / 2, text="⚠", font=(self.font[0], self.font[1] + 3, "bold"), fill="#ffffff")
+        self.create_text(px(42), h / 2, text=testo, font=self.font, fill="#ffffff", anchor="w",
+                         width=self.larghezza - px(60))
 
 
 class TitoloCerchi(tk.Canvas):
@@ -578,7 +647,7 @@ class TitoloCerchi(tk.Canvas):
     def __init__(self, genitore, testo, _font=None, diametro=22, colore=None):
         colore = colore or ORO
         super().__init__(genitore, bg=NERO, highlightthickness=0, bd=0)
-        scala = max(1.0, float(self.tk.call("tk", "scaling")) / (96 / 72))
+        scala = SCALA
         D = int(round(diametro * scala))
         passo, spazio, interlinea = D + max(2, round(2 * scala)), int(D * 0.5), D + round(4 * scala)
         sans = font_pil(FONT_SANS_GRASSETTO, int(D * 0.74)) or ImageFont.load_default()
@@ -664,13 +733,13 @@ class Cornice(tk.Canvas):
 
     def __init__(self, genitore, raggio=16, strati=None, margine=0, adatta=False):
         super().__init__(genitore, bg=NERO, highlightthickness=0, bd=0)
-        self.raggio = raggio
+        self.raggio = px(raggio)
         self.strati = strati or SFUMATURA_BORDO
         self.adatta = adatta
         self._img = None
         self._attesa = None
         # distanza del contenuto dal bordo: spessore della sfumatura + parte curva
-        self.inset = len(self.strati) + int(raggio * 0.35) + margine
+        self.inset = len(self.strati) + px(int(raggio * 0.35) + margine)
         self.interno = tk.Frame(self, bg=NERO)
         if adatta:
             self.interno.place(x=self.inset, y=self.inset)
@@ -712,9 +781,9 @@ class Campo(tk.Canvas):
                           relief="flat", bd=0, highlightthickness=0,
                           disabledbackground=NERO_CAMPO, disabledforeground=GRIGIO_DIS,
                           selectbackground=ORO_SCURO, selectforeground=ARGENTO)
-        self.raggio = raggio
-        self.w = self.e.winfo_reqwidth() + 16
-        self.h = self.e.winfo_reqheight() + 10
+        self.raggio = px(raggio)
+        self.w = self.e.winfo_reqwidth() + px(16)
+        self.h = self.e.winfo_reqheight() + px(10)
         self.configure(width=self.w, height=self.h)
         self.create_window(self.w / 2, self.h / 2, window=self.e)
         self.fuoco, self.attivo, self._img = False, True, None
@@ -750,10 +819,10 @@ class Linguetta(tk.Canvas):
     def __init__(self, genitore, testo, font, selezionata, comando, raggio=7, tasto_destro=None):
         super().__init__(genitore, bg=NERO, highlightthickness=0, bd=0, cursor="hand2")
         misura = tkfont.Font(root=genitore, font=font)
-        self.w = misura.measure(testo) + 26
-        self.h = misura.metrics("linespace") + 10
+        self.w = misura.measure(testo) + px(26)
+        self.h = misura.metrics("linespace") + px(10)
         self.configure(width=self.w, height=self.h)
-        self.testo, self.font, self.raggio = testo, font, raggio
+        self.testo, self.font, self.raggio = testo, font, px(raggio)
         self.selezionata, self.sopra, self._img = selezionata, False, None
         self.bind("<Enter>", lambda _e: self._hover(True))
         self.bind("<Leave>", lambda _e: self._hover(False))
@@ -785,9 +854,10 @@ class Spunta(tk.Canvas):
     def __init__(self, genitore, testo, variabile, font, lato=17):
         super().__init__(genitore, bg=NERO, highlightthickness=0, bd=0, cursor="hand2")
         misura = tkfont.Font(root=genitore, font=font)
+        lato = px(lato)
         self.lato, self.testo, self.font, self.var = lato, testo, font, variabile
-        self.w = lato + 8 + misura.measure(testo)
-        self.h = max(lato, misura.metrics("linespace")) + 4
+        self.w = lato + px(8) + misura.measure(testo)
+        self.h = max(lato, misura.metrics("linespace")) + px(4)
         self.configure(width=self.w, height=self.h)
         self.sopra, self._img = False, None
         self.bind("<Button-1>", lambda _e: self.var.set("0" if self.var.get() == "1" else "1"))
@@ -812,13 +882,13 @@ class Spunta(tk.Canvas):
             return
         attiva = self.var.get() == "1"
         strati = [T("#5e4b1e"), ORO_CHIARO if (attiva or self.sopra) else ORO_MEDIO]
-        self._img = immagine_arrotondata(self.lato, self.lato, 4, strati, ORO_FONDO if attiva else NERO)
+        self._img = immagine_arrotondata(self.lato, self.lato, px(4), strati, ORO_FONDO if attiva else NERO)
         self.delete("all")
         y = self.h / 2
         self.create_image(0, y - self.lato / 2, image=self._img, anchor="nw")
         if attiva:
             self.create_text(self.lato / 2, y, text="✓", fill=TESTO_SEL, font=(self.font[0], 10, "bold"))
-        self.create_text(self.lato + 8, y, text=self.testo, anchor="w", font=self.font,
+        self.create_text(self.lato + px(8), y, text=self.testo, anchor="w", font=self.font,
                          fill=ORO_CHIARO if self.sopra else ORO)
 
 
@@ -830,13 +900,13 @@ class Pulsante(tk.Canvas):
                  comando=None, stato="normal", raggio=8, forma="pillola"):
         super().__init__(genitore, bg=NERO, highlightthickness=0, bd=0, cursor="hand2")
         misura = tkfont.Font(root=genitore, font=font)
-        self.larghezza_min = larghezza_min
+        self.larghezza_min = px(larghezza_min)
         # forma "esagono" (solo nel tema Olografico): pulsante importante con punte decorate
         self.esagono = forma == "esagono" and TEMA == "Olografico"
-        self.w = max(larghezza_min, misura.measure(testo) + (74 if self.esagono else 30))
-        self.h = misura.metrics("linespace") + (18 if self.esagono else 14)
+        self.w = max(self.larghezza_min, misura.measure(testo) + px(74 if self.esagono else 30))
+        self.h = misura.metrics("linespace") + px(18 if self.esagono else 14)
         self.configure(width=self.w, height=self.h)
-        self.testo, self.font, self.raggio = testo, font, raggio
+        self.testo, self.font, self.raggio = testo, font, px(raggio)
         self.variabile, self.valore, self.comando = variabile, valore, comando
         self.stato, self.sopra, self._img = stato, False, None
         self.bind("<Enter>", lambda _e: self._hover(True))
@@ -857,7 +927,7 @@ class Pulsante(tk.Canvas):
     def imposta_testo(self, testo):
         self.testo = testo
         misura = tkfont.Font(root=self, font=self.font)
-        self.w = max(self.larghezza_min, misura.measure(testo) + 30)
+        self.w = max(self.larghezza_min, misura.measure(testo) + px(30))
         self.configure(width=self.w)
         self._ridisegna()
 
@@ -916,7 +986,7 @@ class Dialogo(tk.Toplevel):
         cornice.pack(padx=10, pady=10)
         f = cornice.interno
         tk.Label(f, text=messaggio, bg=NERO, fg=ORO, font=app.f_etichetta,
-                 justify="left", wraplength=380).pack(anchor="w")
+                 justify="left", wraplength=px(380)).pack(anchor="w")
         if testo_iniziale is not None:
             campo = Campo(f, self.var, 30, app.f_numero)
             campo.e.config(justify="left")
@@ -960,7 +1030,8 @@ class CuboVista(tk.Canvas):
     VISTA_ISO = (25, -55)
 
     def __init__(self, genitore, font, al_clic, lato=118):
-        super().__init__(genitore, width=lato, height=lato + 22, bg=NERO, highlightthickness=0, bd=0)
+        lato = px(lato)
+        super().__init__(genitore, width=lato, height=lato + px(22), bg=NERO, highlightthickness=0, bd=0)
         self.font, self.al_clic, self.lato = font, al_clic, lato
         self._vista = self.VISTA_ISO
 
@@ -998,7 +1069,7 @@ class CuboVista(tk.Canvas):
             self.tag_bind(nome, "<Button-1>", lambda _e, k=nome: self.al_clic(*self.FACCE[k][1:]))
 
         # pulsante per tornare alla vista assonometrica
-        self.create_text(cx, self.lato + 10, text="⌂ ISO", fill=ORO, font=(self.font[0], 8, "bold"), tags="iso")
+        self.create_text(cx, self.lato + px(10), text="⌂ ISO", fill=ORO, font=(self.font[0], 8, "bold"), tags="iso")
         self.tag_bind("iso", "<Enter>", lambda _e: self.itemconfigure("iso", fill=ORO_CHIARO))
         self.tag_bind("iso", "<Leave>", lambda _e: self.itemconfigure("iso", fill=ORO))
         self.tag_bind("iso", "<Button-1>", lambda _e: self.al_clic(*self.VISTA_ISO))
@@ -1054,6 +1125,7 @@ class SceltaQuadretti(tk.Canvas):
     valore; si colorano di bianco i quadretti fino a quello scelto."""
 
     def __init__(self, genitore, variabile, valori, font, lato=13):
+        lato = px(lato)
         super().__init__(genitore, width=len(valori) * (lato + 3) + 2, height=lato + 4, bg=NERO,
                          highlightthickness=0, bd=0, cursor="hand2")
         self.var, self.valori, self.lato = variabile, valori, lato
@@ -1097,12 +1169,13 @@ class CellaValore(tk.Canvas):
 
     def __init__(self, genitore, variabile, font, larghezza=64, colore=None, grassetto=False):
         f = tkfont.Font(root=genitore, font=font)
-        self.h = f.metrics("linespace") + 10
+        larghezza = px(larghezza)
+        self.h = f.metrics("linespace") + px(10)
         super().__init__(genitore, width=larghezza, height=self.h, bg=NERO, highlightthickness=0, bd=0)
         self.var, self.font, self.w, self.colore = variabile, font, larghezza, colore
         self.grassetto = grassetto
         # stesso filo d'oro sfumato delle cornici
-        self._img = immagine_arrotondata(larghezza, self.h, 7, SFUMATURA_BORDO[1:6], NERO_CAMPO)
+        self._img = immagine_arrotondata(larghezza, self.h, px(7), SFUMATURA_BORDO[1:6], NERO_CAMPO)
         self._traccia = variabile.trace_add("write", lambda *_: self._ridisegna())
         self.bind("<Destroy>", lambda _e: self._stacca(), add="+")
         self._ridisegna()
@@ -1118,7 +1191,7 @@ class CellaValore(tk.Canvas):
             return
         self.delete("all")
         self.create_image(0, 0, image=self._img, anchor="nw")
-        self.create_text(self.w - 9, self.h / 2, text=self.var.get(), anchor="e", font=self.font,
+        self.create_text(self.w - px(9), self.h / 2, text=self.var.get(), anchor="e", font=self.font,
                          fill=self.colore or (ORO_CHIARO if self.grassetto else ARGENTO))
 
 
@@ -1127,6 +1200,7 @@ class SlideOrizzontale(tk.Canvas):
     trascinamento, rotella e frecce lo spostano di un passo."""
 
     def __init__(self, genitore, variabile, larghezza, massimo=5, altezza=22):
+        larghezza, altezza = px(larghezza), px(altezza)
         super().__init__(genitore, width=larghezza, height=altezza, bg=NERO, highlightthickness=0, bd=0,
                          cursor="hand2")
         self.var, self.massimo, self.w, self.h = variabile, massimo, larghezza, altezza
@@ -1165,7 +1239,7 @@ class SlideOrizzontale(tk.Canvas):
 
     def _geometria(self):
         """Pista da x0 a x1 e larghezza del cursore (proporzionale alla parte visibile)."""
-        largo = max((self.w - 4) * 5 / (self.massimo + 5), 24)
+        largo = max((self.w - 4) * 5 / (self.massimo + 5), px(24))
         return 2, self.w - 2, largo
 
     def _da_mouse(self, e):
@@ -1177,12 +1251,12 @@ class SlideOrizzontale(tk.Canvas):
         self.delete("all")
         x0, x1, largo = self._geometria()
         ym = self.h / 2
-        self.create_line(x0, ym, x1, ym, fill=ORO_SCURO, width=3, capstyle="round")
+        self.create_line(x0, ym, x1, ym, fill=ORO_SCURO, width=max(1, px(3)), capstyle="round")
         for k in range(self.massimo + 1):           # una tacca per ogni posizione
             xk = x0 + largo / 2 + k * (x1 - x0 - largo) / max(self.massimo, 1)
-            self.create_line(xk, ym - 4, xk, ym + 4, fill=ORO_SCURO)
+            self.create_line(xk, ym - px(4), xk, ym + px(4), fill=ORO_SCURO)
         xa = x0 + self._valore() / max(self.massimo, 1) * (x1 - x0 - largo)
-        self.create_rectangle(xa, ym - 6, xa + largo, ym + 6, outline=ORO_CHIARO, width=1,
+        self.create_rectangle(xa, ym - px(6), xa + largo, ym + px(6), outline=ORO_CHIARO, width=1,
                               fill=T("#f4f1e8"))
         self.create_text(xa + largo / 2, ym, text="◂ ▸", fill=NERO, font=("TkDefaultFont", 7))
 
@@ -1195,6 +1269,7 @@ class SlideVerticale(tk.Canvas):
 
     def __init__(self, genitore, titolo, variabile, minimo, massimo, passo, font, font_numero,
                  stile="barra", unita="", larghezza=74, altezza=260):
+        larghezza, altezza = px(larghezza), px(altezza)
         super().__init__(genitore, width=larghezza, height=altezza, bg=NERO, highlightthickness=0, bd=0)
         self.titolo, self.var, self.minimo, self.massimo, self.passo = titolo, variabile, minimo, massimo, passo
         self.font, self.font_numero, self.stile, self.unita = font, font_numero, stile, unita
@@ -1228,7 +1303,7 @@ class SlideVerticale(tk.Canvas):
     def _pista(self):
         """Rettangolo della pista: (x0, y0, x1, y1)."""
         w, h = self.winfo_width(), self.winfo_height()
-        return w / 2 - 11, 40, w / 2 + 11, h - 26
+        return w / 2 - px(11), px(40), w / 2 + px(11), h - px(26)
 
     def _da_mouse(self, e):
         _x0, y0, _x1, y1 = self._pista()
@@ -1259,11 +1334,11 @@ class SlideVerticale(tk.Canvas):
             # tacche ogni 10 %
             for k in range(0, self.massimo - self.minimo + 1, 10):
                 yt = y1 - k / (self.massimo - self.minimo) * (y1 - y0)
-                self.create_line(x1 + 2, yt, x1 + 6, yt, fill=ORO_SCURO)
+                self.create_line(x1 + px(2), yt, x1 + px(6), yt, fill=ORO_SCURO)
             if frazione > 0:
                 self.create_rectangle(x0 + 2, yv, x1 - 2, y1 - 2, outline="", fill=ORO_MEDIO)
-            self.create_rectangle(x0 - 4, yv - 3, x1 + 4, yv + 3, outline=ORO_CHIARO, fill=ORO, width=1)
-        self.create_text(w / 2, y1 + 6, text=f"{v}{self.unita}", fill=ARGENTO, font=self.font_numero, anchor="n")
+            self.create_rectangle(x0 - px(4), yv - px(3), x1 + px(4), yv + px(3), outline=ORO_CHIARO, fill=ORO, width=1)
+        self.create_text(w / 2, y1 + px(6), text=f"{v}{self.unita}", fill=ARGENTO, font=self.font_numero, anchor="n")
 
 
 # ----------------------------------------------------------------------------
@@ -2323,12 +2398,13 @@ def disegna_spettro(ax, fc1, fc2, modi):
     # serve a rendere gli angoli circolari e non ellittici.
     fig = ax.figure
     h_px = fig.get_figheight() * fig.dpi
-    if h_px > 120:                                    # spazio fisso per i tasti in alto e le scritte
-        fig.subplots_adjust(top=1 - 40 / h_px, bottom=46 / h_px, left=14 / (fig.get_figwidth() * fig.dpi),
-                            right=1 - 14 / (fig.get_figwidth() * fig.dpi))
+    if h_px > px(120):                                    # spazio fisso per i tasti in alto e le scritte
+        fig.subplots_adjust(top=1 - px(40) / h_px, bottom=px(46) / h_px,
+                            left=px(14) / (fig.get_figwidth() * fig.dpi),
+                            right=1 - px(14) / (fig.get_figwidth() * fig.dpi))
     bb = ax.get_window_extent()
     aspetto = bb.width / bb.height if bb.height > 0 else 3.0
-    raggio_px = 10
+    raggio_px = px(10)
     riquadro = FancyBboxPatch((0, 0), 1, 1, transform=ax.transAxes,
                               boxstyle=f"round,pad=0,rounding_size={raggio_px / max(bb.width, 1):.5f}",
                               mutation_aspect=aspetto, facecolor="none",
@@ -2976,16 +3052,16 @@ def modi_vicini_ai_crossover(modi, crossover):
 class App(tk.Tk):
     def __init__(self, ripristino=None):
         super().__init__()
+        self.withdraw()                     # si mostra solo a layout finito (vedi main)
+        # font e grafici seguono "tk scaling": 96 dpi × SCALA
+        self.tk.call("tk", "scaling", SCALA * 96 / 72)
         self._riavvio = None
         self.title("Monitor FDM – Previsione modi e STL")
         self.geometry("1760x880")
         if ripristino and ripristino.get("pos"):     # riapre sullo stesso monitor di prima
             self.geometry("+%d+%d" % tuple(ripristino["pos"]))
-        # scala giusta per il monitor su cui si apre (laptop 150 %, fisso 100 %, ...)
-        self._dpi = None          # la scala la gestisce Windows (vedi attiva_dpi_per_monitor)
-        self.minsize(1100, 700)
-        if sys.platform == "win32":
-            self.after(0, lambda: self.state("zoomed"))   # parte a schermo intero (massimizzata)
+        self._dpi = None          # la scala la sceglie main() in base allo schermo
+        self.minsize(px(900), px(600))
         self.configure(bg=NERO)
 
         ft = primo_font_disponibile(self, FONT_TITOLI)
@@ -3094,8 +3170,40 @@ class App(tk.Tk):
             self._aggiorna_nome()
         self.colore.trace_add("write", lambda *_: self._controlla_tema())
 
-        self.aggiorna(modi=True)          # all'avvio i modi si calcolano una volta
+        # all'avvio i modi si calcolano una volta, a finestra già pronta
+        self._primo_calcolo = self.after(1, lambda: self.aggiorna(modi=True))
         barra_titolo_scura(self)
+
+    # ------------------------------------------------ scala dell'interfaccia
+    def misura_naturale(self):
+        """Larghezza e altezza minime (in pixel veri) che servono perché nessun
+        riquadro venga tagliato: le cornici "elastiche" chiedono lo spazio del
+        loro contenuto, i grafici una misura minima ragionevole."""
+        self.update_idletasks()
+        cornici = []
+
+        def cerca(w):
+            for c in w.winfo_children():
+                cerca(c)
+                if isinstance(c, Cornice):
+                    cornici.append(c)
+        cerca(self)
+        for _giro in range(4):                     # cornici dentro cornici: più passate
+            for c in cornici:
+                if c.winfo_manager():              # quelle nascoste non contano
+                    c.configure(width=c.interno.winfo_reqwidth() + 2 * c.inset,
+                                height=c.interno.winfo_reqheight() + 2 * c.inset)
+            self.update_idletasks()
+        return self.winfo_reqwidth(), self.winfo_reqheight()
+
+    def mostra(self):
+        """Mostra la finestra a tutto schermo, dopo che main() ha scelto la scala."""
+        self.deiconify()
+        if sys.platform == "win32":
+            self.state("zoomed")
+        else:
+            larg, alt = self.winfo_screenwidth(), self.winfo_screenheight()
+            self.geometry(f"{larg}x{alt - px(60)}+0+0")
 
     # ---------------------------------------------------- mattoncini grafici
     def _frame(self, genitore, **kw):
@@ -3497,7 +3605,7 @@ class App(tk.Tk):
             self._esci_seleziona(ridisegna=False)
         self._sezione_era_attiva = True
         self.modo_sezione.set("attivo")
-        self.scelta_piano.place(x=102, y=48)
+        self.scelta_piano.place(x=px(102), y=px(48))
         self.canvas3d.get_tk_widget().configure(cursor="crosshair")
         self._suggerimento_sezione()
         self._ridisegna_3d()
@@ -3528,7 +3636,7 @@ class App(tk.Tk):
         else:
             riga = f"Piano {piano}: passa sulla cassa per scegliere dove tagliare"
         self.suggerimento.configure(text=f"{riga}\nClic = seziona   ◆   ESC = esci dalla sezione")
-        self.suggerimento.place(x=12, y=124)
+        self.suggerimento.place(x=px(12), y=px(124))
 
     def _punto_sotto(self, x, y):
         """Punto 3D della superficie visibile (pannelli o faccia di taglio) sotto il cursore."""
@@ -3593,7 +3701,7 @@ class App(tk.Tk):
             self._esci_seleziona(ridisegna=False)
         self.modo_stampa.set("attivo")
         self.testo_stampa.configure(fg=ORO_CHIARO, bg=T("#151109"))
-        self.scelta_export.place(relx=1.0, rely=1.0, x=-10, y=-56, anchor="se")
+        self.scelta_export.place(relx=1.0, rely=1.0, x=px(-10), y=px(-56), anchor="se")
         self.ax3d.set_position([0.0, 0.0, 0.36, 1.0])      # la cassa piccola a sinistra
         if self.ax_stampa is None:
             self.ax_stampa = self.fig3d.add_axes([0.37, 0.06, 0.6, 0.88], projection="3d")
@@ -3690,7 +3798,7 @@ class App(tk.Tk):
             return
         riga = f"Sotto il cursore: {self._sotto_cursore[1]}" if self._sotto_cursore else "Passa sopra un pannello"
         self.suggerimento.configure(text=f"{riga}\nClic = mostra la sezione del pannello   ◆   ESC = chiudi")
-        self.suggerimento.place(x=12, y=124)
+        self.suggerimento.place(x=px(12), y=px(124))
 
     def _scegli_pannello(self, faccia):
         if self.modo_stampa.get():                  # STAMPA 3D: il pannello va a destra, in 3D
@@ -3706,8 +3814,8 @@ class App(tk.Tk):
         # piano iniziale: il primo perpendicolare al pannello (si vedono guscio e infill nello spessore)
         nome = next(n for n in ("XY", "YZ", "ZX") if self.PIANI[n] != normale)
         self._vista_pannello = None
-        self.finestra_pannello.place(relx=1.0, rely=1.0, x=-178, y=-10, anchor="se",
-                                     relwidth=0.52, width=-168, relheight=0.64)
+        self.finestra_pannello.place(relx=1.0, rely=1.0, x=px(-178), y=px(-10), anchor="se",
+                                     relwidth=0.52, width=px(-168), relheight=0.64)
         self._mostra_slide_fori(faccia)
         self.ax3d.set_position([0.0, 0.0, 0.5, 1.0])     # la cassa si sposta a sinistra
         if self.piano_pannello.get() == nome:
@@ -3723,9 +3831,9 @@ class App(tk.Tk):
         self.var_densita_fori.set(int(cfg.get("densita", 0)))
         self.var_perimetri_fori.set(int(cfg.get("perimetri", 0)))
         self._carico_slide = False
-        y = 10 + self.cubo.winfo_reqheight() + int(self.winfo_fpixels("2c"))
-        self.slide_perimetri.place(relx=1.0, x=-10, y=y, anchor="ne", relheight=1.0, height=-(y + 10))
-        self.slide_densita.place(relx=1.0, x=-92, y=y, anchor="ne", relheight=1.0, height=-(y + 10))
+        y = px(10) + self.cubo.winfo_reqheight() + int(self.winfo_fpixels("2c"))
+        self.slide_perimetri.place(relx=1.0, x=px(-10), y=y, anchor="ne", relheight=1.0, height=-(y + px(10)))
+        self.slide_densita.place(relx=1.0, x=px(-92), y=y, anchor="ne", relheight=1.0, height=-(y + px(10)))
 
     def _slide_fori_cambiato(self):
         if self._carico_slide or not self.pannello_scelto:
@@ -3790,7 +3898,7 @@ class App(tk.Tk):
         }
         self._widget_custom["tipo"].pack(side="left")
         self._nota_custom = tk.Label(f, text="", bg=NERO, fg=ARGENTO_SC, font=self.f_mono_p, justify="left",
-                                     wraplength=140)
+                                     wraplength=px(140))
         self._nota_custom.grid(row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self._faccia_menu = faccia
         if not self.menu_pannello.winfo_ismapped():
@@ -4059,7 +4167,7 @@ class App(tk.Tk):
         riga = f"Sotto il cursore: {self._sotto_cursore[1]}" if self._sotto_cursore else "Passa sopra una parte"
         self.suggerimento.configure(
             text=f"{riga}\nClic = seleziona ({len(self.selezionati)})   ◆   INVIO = nascondi   ◆   ESC = annulla")
-        self.suggerimento.place(x=12, y=124)
+        self.suggerimento.place(x=px(12), y=px(124))
 
     def _corpo_sotto(self, x, y, solo_pannelli=False):
         """Corpo visibile più vicino all'osservatore nel punto (x, y) dello schermo."""
@@ -4158,7 +4266,7 @@ class App(tk.Tk):
         cornice = Cornice(f)
         interno = cornice.interno
         cornice.grid(row=0, column=0, sticky="nsew")
-        self.fig3d = Figure(figsize=(5, 4), dpi=100, facecolor=NERO)
+        self.fig3d = Figure(figsize=(5.2, 3.6), dpi=100, facecolor=NERO)
         self.fig3d.subplots_adjust(0, 0, 1, 1)
         self.ax3d = self.fig3d.add_subplot(projection="3d")
         self.canvas3d = FigureCanvasTkAgg(self.fig3d, master=interno)
@@ -4170,11 +4278,11 @@ class App(tk.Tk):
         self.canvas3d.mpl_connect("motion_notify_event", self._mouse_mosso)
         self.canvas3d.mpl_connect("scroll_event", self._rotella)
         self.cubo = CuboVista(interno, self.f_titolo, self._imposta_vista)
-        self.cubo.place(relx=1.0, x=-10, y=10, anchor="ne")
+        self.cubo.place(relx=1.0, x=px(-10), y=px(10), anchor="ne")
         # sfera dei colori sotto ⌂ ISO, larga quanto la scritta
         larghezza_iso = tkfont.Font(root=self, font=(self.f_titolo[0], 8, "bold")).measure("⌂ ISO")
         self.sfera = SferaColori(interno, max(18, larghezza_iso), self._scegli_colore_cassa)
-        self.sfera.place(relx=1.0, x=-10 - self.cubo.winfo_reqwidth() / 2, y=12 + self.cubo.winfo_reqheight(),
+        self.sfera.place(relx=1.0, x=px(-10) - self.cubo.winfo_reqwidth() / 2, y=px(12) + self.cubo.winfo_reqheight(),
                          anchor="n")
         # cursori dei fori del pannello scelto (compaiono con SELEZIONA, 2 cm sotto ⌂ ISO)
         self.slide_densita = SlideVerticale(interno, "Densità\nnei fori", self.var_densita_fori, 0, 90, 5,
@@ -4186,13 +4294,13 @@ class App(tk.Tk):
 
         # pulsanti in alto a sinistra, posizionati uno per uno (un contenitore
         # disegnerebbe un rettangolo nero sopra la cassa)
-        Pulsante(interno, "MOSTRA", self.f_piccolo, 86, comando=self._mostra_tutto).place(x=10, y=10)
+        Pulsante(interno, "MOSTRA", self.f_piccolo, 86, comando=self._mostra_tutto).place(x=px(10), y=px(10))
         Pulsante(interno, "NASCONDI", self.f_piccolo, 86, variabile=self.modo_nascondi,
-                 valore="attivo", comando=self._attiva_nascondi).place(x=102, y=10)
+                 valore="attivo", comando=self._attiva_nascondi).place(x=px(102), y=px(10))
         Pulsante(interno, "SEZIONE", self.f_piccolo, 86, variabile=self.modo_sezione,
-                 valore="attivo", comando=self._attiva_sezione).place(x=10, y=48)
+                 valore="attivo", comando=self._attiva_sezione).place(x=px(10), y=px(48))
         Pulsante(interno, "SELEZIONA", self.f_piccolo, 86, variabile=self.modo_seleziona,
-                 valore="attivo", comando=self._attiva_seleziona).place(x=10, y=86)
+                 valore="attivo", comando=self._attiva_seleziona).place(x=px(10), y=px(86))
         self._crea_finestra_pannello(interno)
         self.scelta_piano = self._frame(interno)            # XY / YZ / ZX, visibile solo in sezione
         for i, nome in enumerate(("XY", "YZ", "ZX")):
@@ -4205,12 +4313,12 @@ class App(tk.Tk):
         self.scritta_colore = Pulsante(interno, self.vista_cassa.get(), self.f_pulsante, 112,
                                        comando=lambda: self.vista_cassa.set(
                                            "Pieno" if self.vista_cassa.get() == "Trasparente" else "Trasparente"))
-        self.scritta_colore.place(x=10, rely=1.0, y=-10, anchor="sw")
+        self.scritta_colore.place(x=px(10), rely=1.0, y=px(-10), anchor="sw")
         self.vista_cassa.trace_add("write", lambda *_: self.scritta_colore.imposta_testo(self.vista_cassa.get()))
         # STAMPA 3D: riquadro dorato in basso a destra; a sinistra la cassa piccola,
         # a destra il pannello scelto con SELEZIONA, con le guide d'incollaggio
         self.riquadro_stampa = Cornice(interno, raggio=10, margine=4, adatta=True)
-        self.riquadro_stampa.place(relx=1.0, rely=1.0, x=-8, y=-8, anchor="se")
+        self.riquadro_stampa.place(relx=1.0, rely=1.0, x=px(-8), y=px(-8), anchor="se")
         self.testo_stampa = tk.Label(self.riquadro_stampa.interno, text="STAMPA 3D", bg=NERO, fg=ORO,
                                      font=(self.f_titolo[0], 12, "bold"), cursor="hand2", padx=10, pady=2)
         self.testo_stampa.pack()
@@ -4248,7 +4356,7 @@ class App(tk.Tk):
         self._pannello_guide(gui)
         # sotto-menu del pannello scelto con SELEZIONA (a sinistra dei rinforzi)
         self.menu_pannello = Cornice(sotto, raggio=12, margine=2)
-        self.menu_pannello.configure(width=170)
+        self.menu_pannello.configure(width=px(170))
         self._menu_pannello_dentro = self.menu_pannello.interno
 
         self._etichetta(par, "Dimensioni").grid(row=0, column=0, sticky="w", pady=4)
@@ -4343,7 +4451,7 @@ class App(tk.Tk):
         Pulsante(testa, "+", self.f_pulsante, 30, comando=self._aggiungi_rinforzo).pack(side="right")
 
         # area scorrevole con la rotella
-        self._tela_rinforzi = tk.Canvas(f, bg=NERO, highlightthickness=0, bd=0, width=120)
+        self._tela_rinforzi = tk.Canvas(f, bg=NERO, highlightthickness=0, bd=0, width=px(120), height=px(120))
         self._tela_rinforzi.pack(fill="both", expand=True, pady=(6, 0))
         self.lista_rinforzi = self._frame(self._tela_rinforzi)
         self._tela_rinforzi.create_window(0, 0, window=self.lista_rinforzi, anchor="nw")
@@ -4404,13 +4512,13 @@ class App(tk.Tk):
         piccolo = self.f_piccolo
         # colonna "sopprimere": il rinforzo resta nell'elenco ma non entra nel
         # calcolo, nel volume e nel disegno (come sopprimere una feature nel CAD)
-        larg_col = tkfont.Font(root=self, font=self.f_mono_p).measure("sopprimere") + 4
-        larg_x = tkfont.Font(root=self, font=piccolo).measure("✕") + 30 + 6
+        larg_col = tkfont.Font(root=self, font=self.f_mono_p).measure("sopprimere") + px(4)
+        larg_x = tkfont.Font(root=self, font=piccolo).measure("✕") + px(30 + 6)
         if self.rinforzi:
             intestazione = self._frame(self.lista_rinforzi)
             intestazione.pack(fill="x")
             tk.Label(intestazione, text="sopprimere", bg=NERO, fg=ARGENTO_SC, font=self.f_mono_p,
-                     width=0).pack(side="right", padx=(0, larg_x))
+                     width=0).pack(side="right", padx=(0, larg_x / SCALA))     # già in pixel veri
         for rv in self.rinforzi:
             soppresso = rv["soppresso"].get() == "1"
             blocco = self._frame(self.lista_rinforzi)
@@ -4422,7 +4530,7 @@ class App(tk.Tk):
             tk.Label(testa, textvariable=rv["nome"], bg=NERO, fg=GRIGIO_DIS if soppresso else ORO,
                      font=self.f_etichetta, anchor="w").pack(side="left", padx=(6, 0))
             Pulsante(testa, "✕", piccolo, 24, comando=lambda rv=rv: self._togli_rinforzo(rv)).pack(side="right")
-            colonna = self._frame(testa, width=larg_col, height=22)
+            colonna = self._frame(testa, width=larg_col, height=px(22))
             colonna.pack(side="right", padx=(0, 6))
             colonna.pack_propagate(False)
             Spunta(colonna, "", rv["soppresso"], self.f_mono_p).place(relx=0.5, rely=0.5, anchor="center")
@@ -4731,7 +4839,7 @@ class App(tk.Tk):
         interno = cornice.interno
         cornice.grid(row=2, column=0, sticky="nsew", pady=(14, 0))
         f.rowconfigure(2, weight=1)
-        self.figf = Figure(figsize=(5, 2.2), dpi=100, facecolor=NERO)
+        self.figf = Figure(figsize=(4.5, 1.8), dpi=100, facecolor=NERO)
         self.figf.subplots_adjust(left=0.03, right=0.97, top=0.88, bottom=0.32)
         self.axf = self.figf.add_subplot()
         self.canvasf = FigureCanvasTkAgg(self.figf, master=interno)
@@ -4742,7 +4850,7 @@ class App(tk.Tk):
         self.canvasf.mpl_connect("resize_event", lambda _e: self._ridisegna_spettro())
         # menu a tendina del metodo di calcolo dei modi dei pannelli
         testa_sp = self._frame(interno)               # bordi dei pannelli e metodo, in alto a sinistra
-        testa_sp.place(x=6, y=4)
+        testa_sp.place(x=px(6), y=px(4))
         self._ciclico(testa_sp, self.vincolo, VINCOLI, prefisso="Bordi: ").pack(side="left")
         self.p_metodo = Pulsante(testa_sp, f"Metodo: {self.metodo.get()}  ▾", self.f_piccolo, 0,
                                  comando=self._menu_metodo)
@@ -4752,7 +4860,7 @@ class App(tk.Tk):
         # si accende quando i parametri sono cambiati e i modi mostrati sono vecchi
         Pulsante(interno, "↻ RICALCOLA", self.f_piccolo, 0, comando=self._ricalcola,
                  variabile=self._modi_vecchi, valore="si").place(
-            relx=1.0, x=-6, y=4, anchor="ne")
+            relx=1.0, x=px(-6), y=px(4), anchor="ne")
 
         # tabella dei modi dentro una cornice d'oro con gli angoli decorati
         cornice_ris = Cornice(f, raggio=12, margine=6, adatta=True)
@@ -5128,7 +5236,57 @@ def main():
         except (OSError, ValueError):
             ripristino = None
     imposta_tema("Olografico")              # stile unico dell'app
-    App(ripristino).mainloop()
+    _installa_scala_spaziature()
+    global SCALA
+    # scala già trovata per questo schermo nelle volte precedenti (parte subito giusta)
+    file_scala = cartella_configurazioni().parent / "scala_schermo.json"
+    try:
+        memoria = json.loads(file_scala.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        memoria = {}
+    pos = (ripristino or {}).get("pos") or (0, 0)
+    area = area_di_lavoro(*pos)
+    if area:
+        larg, alt, dpi = area
+        larg -= int(16 * dpi / 96)                     # bordi della finestra
+        alt -= int(40 * dpi / 96)                      # barra del titolo
+    else:
+        prova = tk.Tk()
+        larg, alt = prova.winfo_screenwidth(), prova.winfo_screenheight() - 80
+        prova.destroy()
+    chiave = f"{larg}x{alt}"
+    SCALA = float(memoria.get(chiave, 1.0))
+    for tentativo in range(3):
+        app = App(ripristino)
+        w_nat, h_nat = app.misura_naturale()
+        # misure del layout alla scala 1, poi la scala che lo fa entrare nello schermo
+        ideale = min(larg / (w_nat / SCALA), alt / (h_nat / SCALA)) * 0.985
+        ideale = float(min(max(ideale, 0.5), 4.0))
+        if abs(ideale / SCALA - 1) <= 0.03 or tentativo == 2:
+            memoria[chiave] = SCALA
+            try:
+                file_scala.write_text(json.dumps(memoria), encoding="utf-8")
+            except OSError:
+                pass
+            break
+        SCALA = ideale                             # ricostruisce alla scala giusta
+        for attesa in app.tk.splitlist(app.tk.call("after", "info")):
+            app.after_cancel(attesa)               # niente callback verso la finestra chiusa
+        try:
+            app.destroy()
+        except tk.TclError:                        # qualche comando già rimosso: chiude lato Tcl
+            try:
+                app.tk.call("destroy", ".")
+            except tk.TclError:
+                pass
+        try:                                       # timer nati durante la chiusura: via anche loro
+            for attesa in app.tk.splitlist(app.tk.call("after", "info")):
+                app.tk.call("after", "cancel", attesa)
+        except tk.TclError:
+            pass
+        tk._default_root = None                    # la prossima finestra diventa la principale
+    app.mostra()
+    app.mainloop()
 
 
 if __name__ == "__main__":
