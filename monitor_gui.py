@@ -3322,6 +3322,22 @@ def su_griglia(f, y, griglia=GRIGLIA_F):
     return np.interp(np.log(griglia), np.log(f), y)
 
 
+def su_griglia_db(f, mag_db, griglia=GRIGLIA_F):
+    """Modulo in dB sulla griglia: fuori dai dati del file NON piatto ma con la
+    pendenza della prima/ultima ottava misurata (in basso tra 0 e +24 dB/ott, in alto
+    tra −24 e 0). Un FRD di tweeter che parte da 300 Hz, allungato piatto, falsava
+    la fase minima di una ventina di gradi proprio vicino al taglio."""
+    g = su_griglia(f, mag_db, griglia)
+    lf, lg = np.log2(f), np.log2(griglia)
+    k0, k1 = lf <= lf[0] + 1, lf >= lf[-1] - 1
+    p0 = np.clip(np.polyfit(lf[k0], mag_db[k0], 1)[0], 0, 24) if k0.sum() > 2 else 0.0
+    p1 = np.clip(np.polyfit(lf[k1], mag_db[k1], 1)[0], -24, 0) if k1.sum() > 2 else 0.0
+    sotto, sopra = lg < lf[0], lg > lf[-1]
+    g[sotto] = mag_db[0] + p0 * (lg[sotto] - lf[0])
+    g[sopra] = mag_db[-1] + p1 * (lg[sopra] - lf[-1])
+    return g
+
+
 def fase_minima(griglia, mag_db):
     """Fase minima dal modulo (cepstro reale): stesso |H|, fase in gradi."""
     n = 2 ** 16
@@ -4273,7 +4289,7 @@ class App(tk.Tk):
             dati = self.ve.get(f"{nome}_FRD_dati")
             if dati is not None:
                 fr, mag, fase = dati
-                mg = su_griglia(fr, mag)
+                mg = su_griglia_db(fr, mag)
                 ph = su_griglia(fr, np.degrees(np.unwrap(np.radians(fase)))) if fase is not None else fase_minima(f, mg)
                 curve["datasheet"] = complesso(mg, ph)
                 curve["_range"] = (fr[0], fr[-1])
