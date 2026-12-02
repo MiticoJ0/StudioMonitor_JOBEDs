@@ -3382,6 +3382,35 @@ def impedenza_driver(zma, ts, f=GRIGLIA_F):
     return t["Re"] + 1j * w * Le + Res / (1 + 1j * t["Qms"] * (f / t["Fs"] - t["Fs"] / f))
 
 
+def impedenza_in_cassa(z_aria, ts, info, f=GRIGLIA_F, Qa=100.0, Ql=7.0):
+    """Impedenza del driver montato nella cassa (chiusa o reflex) dai T/S.
+    Parte motionale come rete in parallelo Res, Lces, Cmes; la cassa aggiunge in
+    parallelo Lceb = Lces/α (aria del box) e, nel reflex, in serie a Lceb la Cmep
+    della porta (accordata a fb). Se c'è lo ZMA in aria libera si tiene la sua parte
+    alta (bobina) e si sostituisce solo la parte motionale: Z = Z_aria − Zmot_aria + Zmot_cassa."""
+    t = ts_completi(ts)
+    alfa = (info or {}).get("alfa")
+    if not alfa or not all(k in t for k in ("Re", "Fs", "Qms", "Qes")):
+        return None
+    w, ws = 2 * np.pi * f, 2 * np.pi * t["Fs"]
+    Res = t["Re"] * t["Qms"] / t["Qes"]
+    Lces, Cmes = Res / (t["Qms"] * ws), t["Qms"] / (Res * ws)
+    Ymot = 1 / Res + 1j * w * Cmes + 1 / (1j * w * Lces)
+    Lceb = Lces / alfa
+    if info.get("tipo") == "reflex":
+        wb = 2 * np.pi * info["fb"]
+        Cmep = 1 / (wb ** 2 * Lceb)
+        ramo = wb * Lceb / Ql + 1j * w * Lceb + 1 / (1j * w * Cmep)      # aria del box + porta + perdite
+        Ybox = 1 / ramo
+    else:
+        wc = ws * np.sqrt(1 + alfa)
+        Ybox = 1 / (1j * w * Lceb) + 1 / (Qa * wc * Lceb)                # aria del box + assorbimento
+    Zmot_aria, Zmot_cassa = 1 / Ymot, 1 / (Ymot + Ybox)
+    if z_aria is not None:
+        return z_aria - Zmot_aria + Zmot_cassa
+    return t["Re"] + 1j * w * t.get("Le", 0.0) * 1e-3 + Zmot_cassa
+
+
 def simula_crossover(comp, fili, impedenze, f=GRIGLIA_F):
     """Analisi nodale modificata (MNA) del circuito disegnato, a ogni frequenza.
     comp: componenti dello schema; fili: segmenti [x1, y1, x2, y2];
@@ -4104,6 +4133,12 @@ class App(tk.Tk):
                      comando=lambda t=tipo: self._carica_file_driver(nome, t)).pack(side="left")
             tk.Label(r, textvariable=self.ve[f"{nome}_{tipo}"], bg=NERO, fg=ARGENTO_SC, font=self.f_mono_p,
                      width=14, anchor="w").pack(side="left", padx=(6, 0))
+        # impedenza nel box (dai T/S + volume) al posto di quella in aria libera, per il crossover
+        self.ve[f"{nome}_zma_cassa"] = tk.StringVar(value="0")
+        Spunta(file_f, "ZMA in cassa", self.ve[f"{nome}_zma_cassa"], self.f_mono_p, lato=13).pack(
+            anchor="w", pady=(0, 2))
+        self.ve[f"{nome}_zma_cassa"].trace_add("write", lambda *_: (self._disegna_risposta_el(),
+                                                                   self._aggiorna_nome()))
         for par, _u in CAMPI_TS:
             self.ve[f"{nome}_{par}"].trace_add("write", lambda *_: self._programma_elettrica())
         # icona del driver: mostra l'STL in 3D; clic = scegli il file, al passaggio si scurisce
@@ -4811,9 +4846,21 @@ class App(tk.Tk):
         comp = circ["comp"]
         if not any(c["tipo"] == "G" for c in comp) or not any(c["tipo"] == "S" for c in comp):
             return finali, "senza crossover (metti generatore e driver nel CROSSOVER)", False
-        impedenze = {}
+        impedenze, note = {}, []
         for nome in self.XO_DRIVER:
-            impedenze[nome] = impedenza_driver(self.ve.get(f"{nome}_ZMA_dati"), self._ts_driver(nome))
+            ts = self._ts_driver(nome)
+            Z = impedenza_driver(self.ve.get(f"{nome}_ZMA_dati"), ts)
+            if self.ve[f"{nome}_zma_cassa"].get() == "1":
+                info = getattr(self, "_curve_el", {}).get(nome, {}).get("_info")
+                try:
+                    Qa, Ql = (float(self.ve[f"cassa_{k}"].get().replace(",", ".")) for k in ("Qa", "Ql"))
+                except ValueError:
+                    Qa, Ql = 100.0, 7.0
+                Zc = impedenza_in_cassa(Z, ts, info, GRIGLIA_F, Qa, Ql)
+                if Zc is not None:
+                    Z = Zc
+                    note.append(nome)
+            impedenze[nome] = Z
         risultati, errori = simula_crossover(comp, circ["fili"], impedenze)
         if errori:
             return finali, "crossover non calcolato: " + "; ".join(errori[:3]), False
@@ -4825,7 +4872,7 @@ class App(tk.Tk):
             while chiave in curve:                       # due driver uguali nel circuito
                 chiave += " "
             curve[chiave] = finali[nome] * V / 2.83
-        return curve, "con crossover", True
+        return curve, "con crossover" + (f" · ZMA in cassa: {', '.join(note)}" if note else ""), True
 
     XO_PARTENZA = {"L": 1.0, "C": 10.0, "R": 1.0, "G": 2.83}
 
@@ -5183,6 +5230,7 @@ class App(tk.Tk):
               "totale": ve["totale"].get(),
               "vista": {k: ve[k].get() for k in ("singoli", "vedi_Woofer", "vedi_Midwoofer", "vedi_Tweeter")},
               "solo_frd": ve["solo_frd"].get(),
+              "zma_cassa": {n: ve[f"{n}_zma_cassa"].get() for n in ("Woofer", "Midwoofer", "Tweeter")},
               "file": {},
               "circuito": {"comp": [dict(c) for c in getattr(self, "circuito", {}).get("comp", [])],
                            "fili": [list(f) for f in getattr(self, "circuito", {}).get("fili", [])]}}
@@ -5239,6 +5287,8 @@ class App(tk.Tk):
         for k in ("singoli", "vedi_Woofer", "vedi_Midwoofer", "vedi_Tweeter"):
             ve[k].set("0" if el.get("vista", {}).get(k) == "0" else "1")
         ve["solo_frd"].set("1" if el.get("solo_frd") == "1" else "0")
+        for n in ("Woofer", "Midwoofer", "Tweeter"):
+            ve[f"{n}_zma_cassa"].set("1" if el.get("zma_cassa", {}).get(n) == "1" else "0")
         circ = el.get("circuito") or {}
         self.circuito = {"comp": [dict(c) for c in circ.get("comp", [])],
                          "fili": [list(f) for f in circ.get("fili", [])]}
