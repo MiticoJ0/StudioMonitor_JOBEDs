@@ -3963,7 +3963,7 @@ class App(tk.Tk):
         fila.place(relx=0.0, rely=1.0, x=px(30), y=px(-1), anchor="sw")
         for chiave, testo, val in (("totale", "Totale", "0"), ("singoli", "Singoli", "1"),
                                    ("vedi_Woofer", "Woofer", "1"), ("vedi_Midwoofer", "Midwoofer", "1"),
-                                   ("vedi_Tweeter", "Tweeter", "1")):
+                                   ("vedi_Tweeter", "Tweeter", "1"), ("solo_frd", "Solo FRD", "0")):
             self.ve[chiave] = tk.StringVar(value=val)
             # riquadretto sottile: un filo d'oro arrotondato da 1 px (non la cornice spessa)
             riq = tk.Canvas(fila, bg=NERO, highlightthickness=0, bd=0)
@@ -3981,7 +3981,7 @@ class App(tk.Tk):
                                    (x1, rr, x1, y1 - rr)):
                 riq.create_line(xa, ya, xb, yb, fill=ORO_MEDIO, width=1)
             riq.create_window(pw, ph, window=sp, anchor="nw")
-            riq.pack(side="left", padx=(0, px(8)) if chiave == "singoli" else (0, px(3)))
+            riq.pack(side="left", padx=(0, px(8)) if chiave in ("singoli", "vedi_Tweeter") else (0, px(3)))
             self.ve[chiave].trace_add("write", lambda *_: (self._disegna_risposta_el(), self._aggiorna_nome()))
 
         # --- crossover (schema)
@@ -4302,7 +4302,11 @@ class App(tk.Tk):
             for t in list(ax.texts):
                 t.remove()
             tracciate = []
-            finali = {nome: curve["finale"] for nome, curve in self._curve_el.items() if "finale" in curve}
+            # Solo FRD: il file del datasheet così com'è (come un driver in VituixCAD senza
+            # cassa né frontale); altrimenti la curva finale (FRD + cassa + diffraction)
+            chiave_curva = "datasheet" if self.ve["solo_frd"].get() == "1" else "finale"
+            finali = {nome: curve.get(chiave_curva, curve.get("finale"))
+                      for nome, curve in self._curve_el.items() if "finale" in curve}
             finali, avviso, col_crossover = self._xo_applica(finali)
             totale = self.ve["totale"].get() == "1" and finali
             if self.ve["singoli"].get() == "1":
@@ -5178,6 +5182,7 @@ class App(tk.Tk):
               "cassa": {k: ve[f"cassa_{k}"].get() for k in ("Qa", "Ql", "Qtc ob.")},
               "totale": ve["totale"].get(),
               "vista": {k: ve[k].get() for k in ("singoli", "vedi_Woofer", "vedi_Midwoofer", "vedi_Tweeter")},
+              "solo_frd": ve["solo_frd"].get(),
               "file": {},
               "circuito": {"comp": [dict(c) for c in getattr(self, "circuito", {}).get("comp", [])],
                            "fili": [list(f) for f in getattr(self, "circuito", {}).get("fili", [])]}}
@@ -5233,6 +5238,7 @@ class App(tk.Tk):
         ve["totale"].set("1" if el.get("totale") == "1" else "0")
         for k in ("singoli", "vedi_Woofer", "vedi_Midwoofer", "vedi_Tweeter"):
             ve[k].set("0" if el.get("vista", {}).get(k) == "0" else "1")
+        ve["solo_frd"].set("1" if el.get("solo_frd") == "1" else "0")
         circ = el.get("circuito") or {}
         self.circuito = {"comp": [dict(c) for c in circ.get("comp", [])],
                          "fili": [list(f) for f in circ.get("fili", [])]}
