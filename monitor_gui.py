@@ -3808,7 +3808,7 @@ class App(tk.Tk):
         self.ve["totale"] = tk.StringVar(value="0")
         riq = Cornice(c.interno, raggio=8, margine=2, adatta=True)
         Spunta(riq.interno, "Totale", self.ve["totale"], self.f_mono_p, lato=14).pack(padx=px(4), pady=px(1))
-        riq.place(relx=0.0, rely=1.0, x=px(2), y=px(-2), anchor="sw")
+        riq.place(relx=0.0, rely=1.0, x=px(30), y=px(4), anchor="sw")
         self.ve["totale"].trace_add("write", lambda *_: (self._disegna_risposta_el(), self._aggiorna_nome()))
 
         # --- crossover (schema)
@@ -4130,7 +4130,8 @@ class App(tk.Tk):
             finali = {nome: curve["finale"] for nome, curve in self._curve_el.items() if "finale" in curve}
             if self.ve["totale"].get() == "1" and finali:
                 # somma complessa (con la fase) delle risposte dei driver
-                somma = np.sum(list(finali.values()), axis=0)
+                invertiti = {c["nome"] for c in self.circuito["comp"] if c["tipo"] == "S" and c.get("inverti")}
+                somma = np.sum([-H if nome in invertiti else H for nome, H in finali.items()], axis=0)
                 ax.plot(GRIGLIA_F, 20 * np.log10(np.maximum(np.abs(somma), 1e-9)), color="#f1dea6",
                         lw=1.8, label="Totale")
                 tracciate.append(somma)
@@ -4292,7 +4293,7 @@ class App(tk.Tk):
     XO_ROT = {"G": 1, "L": 0, "R": 0, "C": 1, "S": 1, "M": 1}     # orientamento di partenza
 
     @staticmethod
-    def _xo_linee(tipo):
+    def _xo_linee(tipo, inverti=False):
         """Simbolo come polilinee in coordinate locali (s lungo i morsetti, n di
         traverso), in passi di griglia. I due morsetti stanno in s=0 e s=4
         (la massa ne ha uno solo, in s=0)."""
@@ -4316,10 +4317,11 @@ class App(tk.Tk):
             return [[(0, 0), (1.3, 0)], cerchio, onda, [(2.7, 0), (4, 0)],
                     [(0.75, 0.35), (0.75, 0.65)], [(0.6, 0.5), (0.9, 0.5)]]
         if tipo == "S":
+            sp = 3.25 if inverti else 0.75             # il "+" sul morsetto collegato al +
             linee = [[(0, 0), (1.5, 0)], [(2.5, 0), (4, 0)],
                      [(1.5, 0.3), (2.5, 0.3), (2.5, -0.3), (1.5, -0.3), (1.5, 0.3)],
                      [(1.5, -0.3), (1.0, -1.0), (3.0, -1.0), (2.5, -0.3)],
-                     [(0.75, 0.35), (0.75, 0.65)], [(0.6, 0.5), (0.9, 0.5)]]
+                     [(sp, 0.35), (sp, 0.65)], [(sp - 0.15, 0.5), (sp + 0.15, 0.5)]]
             for rr in (0.35, 0.65):
                 a = np.linspace(-0.7, 0.7, 9)
                 linee.append(list(zip(2 + (0.6 + rr) * np.sin(a), -1.0 - rr * np.cos(a) * 0.9)))
@@ -4333,9 +4335,9 @@ class App(tk.Tk):
         d = [(1, 0), (0, 1), (-1, 0), (0, -1)][rot % 4]
         return np.array(d, float), np.array((-d[1], d[0]), float)
 
-    def _xo_traccia(self, tela, tipo, x0, y0, rot, g, colore, lw, tag):
+    def _xo_traccia(self, tela, tipo, x0, y0, rot, g, colore, lw, tag, inverti=False):
         d, pp = self._xo_assi(rot)
-        for linea in self._xo_linee(tipo):
+        for linea in self._xo_linee(tipo, inverti):
             P = np.array(linea, float)
             XY = np.column_stack([x0 + (P[:, 0] * d[0] + P[:, 1] * pp[0]) * g,
                                   y0 + (P[:, 0] * d[1] + P[:, 1] * pp[1]) * g])
@@ -4593,6 +4595,15 @@ class App(tk.Tk):
         v = c.get("valore")
         return f"{v} {self.XO_UNITA[c['tipo']]}" if v else "ND"
 
+    def _xo_inverti(self, c, valore):
+        if not any(x is c for x in self.circuito["comp"]) or bool(c.get("inverti")) == valore:
+            return
+        if valore:
+            c["inverti"] = True
+        else:
+            c.pop("inverti", None)
+        self._xo_cambiato()
+
     def _xo_aggiorna_lista(self):
         """COMPONENTI FILTRI: nome e valore (ND = non definito) di ogni componente."""
         if not hasattr(self, "_xo_lista"):
@@ -4613,9 +4624,15 @@ class App(tk.Tk):
                 self._etichetta(self._xo_lista, c["nome"], font=self.f_mono_p).grid(
                     row=riga, column=col, sticky="w", pady=1, padx=(0 if col == 0 else 14, 6))
                 val = self._xo_testo_valore(c)
-                self._etichetta(self._xo_lista, val, font=self.f_mono_p,
-                                fg=ARGENTO_SC if val == "ND" else ORO_CHIARO).grid(
-                    row=riga, column=col + 1, sticky="w", pady=1)
+                cella = self._frame(self._xo_lista)
+                cella.grid(row=riga, column=col + 1, sticky="w", pady=1)
+                self._etichetta(cella, val, font=self.f_mono_p,
+                                fg=ARGENTO_SC if val == "ND" else ORO_CHIARO).pack(side="left")
+                if c["tipo"] == "S":                       # polarità del driver
+                    var = tk.StringVar(value="1" if c.get("inverti") else "0")
+                    var.trace_add("write", lambda *_, c=c, v=var: self.after_idle(
+                        lambda: self._xo_inverti(c, v.get() == "1")))
+                    Spunta(cella, "Inverti", var, self.f_mono_p, lato=13).pack(side="left", padx=(10, 0))
 
     def _xo_elimina(self, e):
         if self._xo_editor:
@@ -4691,6 +4708,13 @@ class App(tk.Tk):
             self._xo_indice = len(self._xo_storia) - 1
         self._disegna_circuito()
         self._aggiorna_nome()
+        self._xo_ritotale()
+
+    def _xo_ritotale(self):
+        """Col Totale acceso la polarità dei driver cambia la somma: si ridisegna."""
+        if getattr(self, "ve", {}).get("totale") is not None and self.ve["totale"].get() == "1" \
+                and hasattr(self, "_curve_el"):
+            self._disegna_risposta_el()
 
     def _xo_copia(self):
         return {"comp": [dict(c) for c in self.circuito["comp"]],
@@ -4712,6 +4736,7 @@ class App(tk.Tk):
         self._xo_sotto = None
         self._disegna_circuito()
         self._aggiorna_nome()
+        self._xo_ritotale()
 
     def _disegna_circuito(self):
         with tema(self._tema_xo):
@@ -4737,7 +4762,7 @@ class App(tk.Tk):
             for i, c in enumerate(self.circuito["comp"]):
                 acceso = self._xo_sotto == ("comp", i) or (self._xo_azione or ("",))[0:2] == ("sposta", i)
                 self._xo_traccia(t, c["tipo"], c["x"] * g, c["y"] * g, c["rot"], g,
-                                 ORO_CHIARO if acceso else ORO_MEDIO, lw, "c")
+                                 ORO_CHIARO if acceso else ORO_MEDIO, lw, "c", inverti=bool(c.get("inverti")))
                 if c["nome"] and not (self._xo_editor and self._xo_editor[0] == i):
                     cx, cy, anc = self._xo_pos_etichetta(c)
                     val = self._xo_testo_valore(c)
