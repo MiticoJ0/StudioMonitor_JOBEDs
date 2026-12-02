@@ -3460,7 +3460,11 @@ def simula_crossover(comp, fili, impedenze, f=GRIGLIA_F):
         except (KeyError, ValueError):
             errori.append(f"{c['nome']}: valore ND")
             continue
-        y = {"R": lambda: np.full(F, 1 / v, complex), "L": lambda: 1 / (1j * w * v * 1e-3),
+        try:
+            dcr = float(c.get("dcr", 0) or 0)
+        except ValueError:
+            dcr = 0.0
+        y = {"R": lambda: np.full(F, 1 / v, complex), "L": lambda: 1 / (dcr + 1j * w * v * 1e-3),
              "C": lambda: 1j * w * v * 1e-6}[c["tipo"]]()
         ammettenza(pa, pb, y)
     for g, c in enumerate(generatori):
@@ -4808,23 +4812,55 @@ class App(tk.Tk):
             curve[chiave] = finali[nome] * V / 2.83
         return curve, "con crossover", True
 
+    def _xo_imposta_dcr(self, c, var):
+        """DCR della bobina (Ω): nel calcolo è una resistenza in serie alla L."""
+        if not any(x is c for x in self.circuito["comp"]):
+            return
+        testo = var.get().strip().replace(",", ".")
+        if testo:
+            try:
+                v = float(testo)
+                if v < 0:
+                    raise ValueError
+            except ValueError:
+                self.bell()
+                var.set(c.get("dcr", ""))
+                return
+            testo = f"{v:g}"
+        if testo == c.get("dcr", ""):
+            return
+        if testo:
+            c["dcr"] = testo
+        else:
+            c.pop("dcr", None)
+        self._xo_cambiato()
+
     def _xo_aggiorna_lista(self):
         """COMPONENTI FILTRI: nome e valore (ND = non definito) di ogni componente."""
         if not hasattr(self, "_xo_lista"):
             return
+        voci = [c for c in self.circuito["comp"] if c["tipo"] != "M"]
+        ordine = {"G": 0, "L": 1, "C": 2, "R": 3, "S": 4}
+        voci.sort(key=lambda c: (ordine[c["tipo"]], c["nome"]))
+        # si rifà solo se cambia qualcosa (il circuito si ridisegna anche passandoci sopra
+        # col mouse, e non deve distruggere il campo DCR mentre ci si scrive)
+        firma = tuple((id(c), c["nome"], c.get("valore"), c.get("dcr"), c.get("inverti"),
+                       self._xo_testo_valore(c)) for c in voci)
+        if firma == getattr(self, "_xo_firma_lista", None):
+            return
+        self._xo_firma_lista = firma
         with tema(self._tema_xo):
             for w in self._xo_lista.winfo_children():
                 w.destroy()
-            voci = [c for c in self.circuito["comp"] if c["tipo"] != "M"]
-            ordine = {"G": 0, "L": 1, "C": 2, "R": 3, "S": 4}
-            voci.sort(key=lambda c: (ordine[c["tipo"]], c["nome"]))
             if not voci:
                 self._etichetta(self._xo_lista, "nessun componente nel CROSSOVER", font=self.f_mono_p,
                                 fg=ARGENTO_SC).grid(row=0, column=0, sticky="w")
                 return
-            per_colonna = 5
-            for k, c in enumerate(voci):
-                riga, col = k % per_colonna, (k // per_colonna) * 2
+            per_colonna, riga, col = 6, 0, 0
+            for c in voci:
+                alte = 2 if c["tipo"] == "L" else 1            # le induttanze hanno la riga DCR
+                if riga + alte > per_colonna:
+                    riga, col = 0, col + 2
                 self._etichetta(self._xo_lista, c["nome"], font=self.f_mono_p).grid(
                     row=riga, column=col, sticky="w", pady=1, padx=(0 if col == 0 else 14, 6))
                 val = self._xo_testo_valore(c)
@@ -4837,6 +4873,22 @@ class App(tk.Tk):
                     var.trace_add("write", lambda *_, c=c, v=var: self.after_idle(
                         lambda: self._xo_inverti(c, v.get() == "1")))
                     Spunta(cella, "Inverti", var, self.f_mono_p, lato=13).pack(side="left", padx=(10, 0))
+                if c["tipo"] == "L":                       # resistenza della bobina, sotto il valore
+                    riga_dcr = self._frame(self._xo_lista)
+                    riga_dcr.grid(row=riga + 1, column=col + 1, sticky="w", pady=(0, 2))
+                    var = tk.StringVar(value=c.get("dcr", ""))
+                    ed = tk.Entry(riga_dcr, textvariable=var, width=5, justify="right", font=self.f_mono_p,
+                                  bg="#020918", fg=ORO_CHIARO, insertbackground=ORO_CHIARO, relief="flat",
+                                  bd=0, highlightthickness=1, highlightbackground=ORO_SCURO,
+                                  highlightcolor=ORO_MEDIO)
+                    ed.pack(side="left")
+                    self._etichetta(riga_dcr, "DCR Ω", font=self.f_mono_p, fg=ARGENTO_SC).pack(
+                        side="left", padx=(5, 0))
+                    salva = (lambda _e=None, c=c, v=var: self._xo_imposta_dcr(c, v))
+                    ed.bind("<Return>", salva)
+                    ed.bind("<KP_Enter>", salva)
+                    ed.bind("<FocusOut>", salva)
+                riga += alte
 
     def _xo_elimina(self, e):
         if self._xo_editor:
