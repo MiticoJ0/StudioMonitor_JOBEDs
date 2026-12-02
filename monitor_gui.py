@@ -1021,9 +1021,12 @@ class Spunta(tk.Canvas):
         self._img = immagine_arrotondata(self.lato, self.lato, px(4), strati, ORO_FONDO if attiva else NERO)
         self.delete("all")
         y = self.h / 2
-        self.create_image(0, y - self.lato / 2, image=self._img, anchor="nw")
-        if attiva:
-            self.create_text(self.lato / 2, y, text="✓", fill=TESTO_SEL, font=(self.font[0], 10, "bold"))
+        y0 = round(y - self.lato / 2)
+        self.create_image(0, y0, image=self._img, anchor="nw")
+        if attiva:                                 # segno di spunta disegnato, centrato nella casella
+            L = self.lato
+            self.create_line(0.26 * L, y0 + 0.53 * L, 0.43 * L, y0 + 0.70 * L, 0.75 * L, y0 + 0.32 * L,
+                             fill=TESTO_SEL, width=max(2, round(L * 0.13)), capstyle="round", joinstyle="round")
         self.create_text(self.lato + px(8), y, text=self.testo, anchor="w", font=self.font,
                          fill=ORO_CHIARO if self.sopra else ORO)
 
@@ -3805,11 +3808,18 @@ class App(tk.Tk):
         self.canvas_el.get_tk_widget().configure(bg=NERO, highlightthickness=0)
         self.canvas_el.get_tk_widget().pack(fill="both", expand=True)
         # riquadretto in basso a sinistra: TOTALE = solo la somma dei driver
-        self.ve["totale"] = tk.StringVar(value="0")
-        riq = Cornice(c.interno, raggio=8, margine=2, adatta=True)
-        Spunta(riq.interno, "Totale", self.ve["totale"], self.f_mono_p, lato=14).pack(padx=px(4), pady=px(1))
-        riq.place(relx=0.0, rely=1.0, x=px(30), y=px(4), anchor="sw")
-        self.ve["totale"].trace_add("write", lambda *_: (self._disegna_risposta_el(), self._aggiorna_nome()))
+        # TOTALE = somma dei driver · SINGOLI = curve dei driver (trasparenti se c'è il totale)
+        # · Woofer / Midwoofer / Tweeter = quali curve singole si vedono
+        fila = tk.Frame(c.interno, bg=NERO)
+        fila.place(relx=0.0, rely=1.0, x=px(30), y=px(4), anchor="sw")
+        for chiave, testo, val in (("totale", "Totale", "0"), ("singoli", "Singoli", "1"),
+                                   ("vedi_Woofer", "Woofer", "1"), ("vedi_Midwoofer", "Midwoofer", "1"),
+                                   ("vedi_Tweeter", "Tweeter", "1")):
+            self.ve[chiave] = tk.StringVar(value=val)
+            riq = Cornice(fila, raggio=8, margine=2, adatta=True)
+            Spunta(riq.interno, testo, self.ve[chiave], self.f_mono_p, lato=14).pack(padx=px(6), pady=px(2))
+            riq.pack(side="left", padx=(0, px(6)) if chiave == "singoli" else (0, px(2)))
+            self.ve[chiave].trace_add("write", lambda *_: (self._disegna_risposta_el(), self._aggiorna_nome()))
 
         # --- crossover (schema)
         c = Cornice(corpo, raggio=14, margine=4)
@@ -3882,7 +3892,7 @@ class App(tk.Tk):
         ax.grid(True, which="major", color=ORO_SCURO, lw=0.6)
         ax.grid(True, which="minor", axis="x", color=ORO_SCURO, lw=0.3, alpha=0.6)
         ax.set_ylabel("dB", color=ORO, fontsize=9)
-        ax.set_xlabel("Hz", color=ORO, fontsize=9)
+        ax.set_xlabel("Hz", color=ORO, fontsize=9, loc="right")   # al centro ci sono le spunte
         ax.text(0.5, 0.5, "carica i file FRD dei driver", transform=ax.transAxes, ha="center", va="center",
                 color=ARGENTO_SC, fontsize=10)
         self.fig_el.subplots_adjust(left=0.07, right=0.98, top=0.95, bottom=0.18)
@@ -4128,24 +4138,29 @@ class App(tk.Tk):
                 t.remove()
             tracciate = []
             finali = {nome: curve["finale"] for nome, curve in self._curve_el.items() if "finale" in curve}
-            if self.ve["totale"].get() == "1" and finali:
-                # somma complessa (con la fase) delle risposte dei driver
+            totale = self.ve["totale"].get() == "1" and finali
+            if self.ve["singoli"].get() == "1":
+                for nome, H in finali.items():
+                    if self.ve[f"vedi_{nome}"].get() != "1":
+                        continue
+                    ax.plot(GRIGLIA_F, 20 * np.log10(np.abs(H)), color=self.COLORI_EL[nome],
+                            lw=1.3 if totale else 1.6, alpha=0.4 if totale else 1.0, label=nome)
+                    tracciate.append(H)
+            if totale:
+                # somma complessa (con la fase) delle risposte di tutti i driver
                 invertiti = {c["nome"] for c in self.circuito["comp"] if c["tipo"] == "S" and c.get("inverti")}
                 somma = np.sum([-H if nome in invertiti else H for nome, H in finali.items()], axis=0)
                 ax.plot(GRIGLIA_F, 20 * np.log10(np.maximum(np.abs(somma), 1e-9)), color="#f1dea6",
-                        lw=1.8, label="Totale")
+                        lw=1.9, label="Totale", zorder=5)
                 tracciate.append(somma)
-            else:
-                for nome, H in finali.items():
-                    ax.plot(GRIGLIA_F, 20 * np.log10(np.abs(H)), color=self.COLORI_EL[nome], lw=1.6, label=nome)
-                    tracciate.append(H)
             if tracciate:
                 ax.set_ylim(*self._limiti_db(tracciate))
-                leg = ax.legend(loc="lower center", fontsize=8, frameon=False, ncol=3)
+                leg = ax.legend(loc="lower center", fontsize=8, frameon=False, ncol=4)
                 for t in leg.get_texts():
                     t.set_color(ORO)
             else:
-                ax.text(0.5, 0.5, "inserisci i T/S o carica i file FRD dei driver", transform=ax.transAxes,
+                ax.text(0.5, 0.5, "spunta Totale o Singoli per vedere le curve" if finali else
+                        "inserisci i T/S o carica i file FRD dei driver", transform=ax.transAxes,
                         ha="center", va="center", color=ARGENTO_SC, fontsize=10)
             self.canvas_el.draw_idle()
 
@@ -4869,6 +4884,7 @@ class App(tk.Tk):
                      for nome in ("Woofer", "Midwoofer", "Tweeter")},
               "cassa": {k: ve[f"cassa_{k}"].get() for k in ("Qa", "Ql", "Qtc ob.")},
               "totale": ve["totale"].get(),
+              "vista": {k: ve[k].get() for k in ("singoli", "vedi_Woofer", "vedi_Midwoofer", "vedi_Tweeter")},
               "file": {},
               "circuito": {"comp": [dict(c) for c in getattr(self, "circuito", {}).get("comp", [])],
                            "fili": [list(f) for f in getattr(self, "circuito", {}).get("fili", [])]}}
@@ -4922,6 +4938,8 @@ class App(tk.Tk):
             if k in getattr(self, "anteprime_stl", {}):
                 self._anteprima_stl(k, None, "Oltremare")
         ve["totale"].set("1" if el.get("totale") == "1" else "0")
+        for k in ("singoli", "vedi_Woofer", "vedi_Midwoofer", "vedi_Tweeter"):
+            ve[k].set("0" if el.get("vista", {}).get(k) == "0" else "1")
         circ = el.get("circuito") or {}
         self.circuito = {"comp": [dict(c) for c in circ.get("comp", [])],
                          "fili": [list(f) for f in circ.get("fili", [])]}
