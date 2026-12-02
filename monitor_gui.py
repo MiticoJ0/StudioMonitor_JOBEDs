@@ -3804,6 +3804,12 @@ class App(tk.Tk):
         self.canvas_el = FigureCanvasTkAgg(self.fig_el, master=c.interno)
         self.canvas_el.get_tk_widget().configure(bg=NERO, highlightthickness=0)
         self.canvas_el.get_tk_widget().pack(fill="both", expand=True)
+        # riquadretto in basso a sinistra: TOTALE = solo la somma dei driver
+        self.ve["totale"] = tk.StringVar(value="0")
+        riq = Cornice(c.interno, raggio=8, margine=2, adatta=True)
+        Spunta(riq.interno, "Totale", self.ve["totale"], self.f_mono_p, lato=14).pack(padx=px(4), pady=px(1))
+        riq.place(relx=0.0, rely=1.0, x=px(2), y=px(-2), anchor="sw")
+        self.ve["totale"].trace_add("write", lambda *_: (self._disegna_risposta_el(), self._aggiorna_nome()))
 
         # --- crossover (schema)
         c = Cornice(corpo, raggio=14, margine=4)
@@ -4121,11 +4127,17 @@ class App(tk.Tk):
             for t in list(ax.texts):
                 t.remove()
             tracciate = []
-            for nome, curve in self._curve_el.items():
-                if "finale" in curve:
-                    ax.plot(GRIGLIA_F, 20 * np.log10(np.abs(curve["finale"])), color=self.COLORI_EL[nome],
-                            lw=1.6, label=nome)
-                    tracciate.append(curve["finale"])
+            finali = {nome: curve["finale"] for nome, curve in self._curve_el.items() if "finale" in curve}
+            if self.ve["totale"].get() == "1" and finali:
+                # somma complessa (con la fase) delle risposte dei driver
+                somma = np.sum(list(finali.values()), axis=0)
+                ax.plot(GRIGLIA_F, 20 * np.log10(np.maximum(np.abs(somma), 1e-9)), color="#f1dea6",
+                        lw=1.8, label="Totale")
+                tracciate.append(somma)
+            else:
+                for nome, H in finali.items():
+                    ax.plot(GRIGLIA_F, 20 * np.log10(np.abs(H)), color=self.COLORI_EL[nome], lw=1.6, label=nome)
+                    tracciate.append(H)
             if tracciate:
                 ax.set_ylim(*self._limiti_db(tracciate))
                 leg = ax.legend(loc="lower center", fontsize=8, frameon=False, ncol=3)
@@ -4831,6 +4843,7 @@ class App(tk.Tk):
         el = {"ts": {nome: {par: ve[f"{nome}_{par}"].get() for par, _u in CAMPI_TS}
                      for nome in ("Woofer", "Midwoofer", "Tweeter")},
               "cassa": {k: ve[f"cassa_{k}"].get() for k in ("Qa", "Ql", "Qtc ob.")},
+              "totale": ve["totale"].get(),
               "file": {},
               "circuito": {"comp": [dict(c) for c in getattr(self, "circuito", {}).get("comp", [])],
                            "fili": [list(f) for f in getattr(self, "circuito", {}).get("fili", [])]}}
@@ -4883,6 +4896,7 @@ class App(tk.Tk):
                 ve[f"stl_{k}"] = percorso
             if k in getattr(self, "anteprime_stl", {}):
                 self._anteprima_stl(k, None, "Oltremare")
+        ve["totale"].set("1" if el.get("totale") == "1" else "0")
         circ = el.get("circuito") or {}
         self.circuito = {"comp": [dict(c) for c in circ.get("comp", [])],
                          "fili": [list(f) for f in circ.get("fili", [])]}
