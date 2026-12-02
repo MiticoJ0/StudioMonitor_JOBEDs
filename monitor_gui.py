@@ -3386,8 +3386,8 @@ def impedenza_in_cassa(z_aria, ts, info, f=GRIGLIA_F, Qa=100.0, Ql=7.0):
     """Impedenza del driver montato nella cassa (chiusa o reflex) dai T/S.
     Parte motionale come rete in parallelo Res, Lces, Cmes; la cassa aggiunge in
     parallelo Lceb = Lces/α (aria del box) e, nel reflex, in serie a Lceb la Cmep
-    della porta (accordata a fb). Se c'è lo ZMA in aria libera si tiene la sua parte
-    alta (bobina) e si sostituisce solo la parte motionale: Z = Z_aria − Zmot_aria + Zmot_cassa."""
+    della porta (accordata a fb). Se c'è lo ZMA in aria libera: modello nel box in
+    basso, file misurato in alto, raccordati tra 2 e 4 volte la risonanza nel box."""
     t = ts_completi(ts)
     alfa = (info or {}).get("alfa")
     if not alfa or not all(k in t for k in ("Re", "Fs", "Qms", "Qes")):
@@ -3405,10 +3405,18 @@ def impedenza_in_cassa(z_aria, ts, info, f=GRIGLIA_F, Qa=100.0, Ql=7.0):
     else:
         wc = ws * np.sqrt(1 + alfa)
         Ybox = 1 / (1j * w * Lceb) + 1 / (Qa * wc * Lceb)                # aria del box + assorbimento
-    Zmot_aria, Zmot_cassa = 1 / Ymot, 1 / (Ymot + Ybox)
-    if z_aria is not None:
-        return z_aria - Zmot_aria + Zmot_cassa
-    return t["Re"] + 1j * w * t.get("Le", 0.0) * 1e-3 + Zmot_cassa
+    Zmot_cassa = 1 / (Ymot + Ybox)
+    Z_modello = t["Re"] + 1j * w * t.get("Le", 0.0) * 1e-3 + Zmot_cassa
+    if z_aria is None:
+        return Z_modello
+    # con lo ZMA: sotto f1 il modello nel box, sopra f2 il file misurato (bobina vera),
+    # in mezzo un passaggio graduale (in log f). Sottrarre il modello dal file
+    # lascerebbe un picco spurio a fs, perché fs e Qms veri non coincidono mai col datasheet.
+    f_ris = max(t["Fs"] * np.sqrt(1 + alfa), info.get("fb") or 0, t["Fs"])
+    f1, f2 = 2.0 * f_ris, 4.0 * f_ris
+    x = np.clip(np.log(f / f1) / np.log(f2 / f1), 0, 1)
+    peso = 0.5 - 0.5 * np.cos(np.pi * x)                 # 0 = modello, 1 = ZMA
+    return (1 - peso) * Z_modello + peso * z_aria
 
 
 def simula_crossover(comp, fili, impedenze, f=GRIGLIA_F):
