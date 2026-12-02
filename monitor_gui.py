@@ -4325,8 +4325,12 @@ class App(tk.Tk):
             if tracciate:
                 ax.set_ylim(*self._limiti_db(tracciate))
                 leg = ax.legend(loc="lower center", fontsize=8, frameon=False, ncol=4)
-                ax.text(0.01, 0.98, avviso, transform=ax.transAxes, ha="left", va="top", fontsize=8,
-                        color=ORO if col_crossover else ARGENTO_SC)
+                errore = avviso.startswith("crossover non calcolato")
+                ax.text(0.01, 0.98, (avviso + " — curve SENZA filtro") if errore else avviso,
+                        transform=ax.transAxes, ha="left", va="top", fontsize=10 if errore else 8,
+                        fontweight="bold" if errore else "normal",
+                        color="#ff8a65" if errore else ORO if col_crossover else ARGENTO_SC,
+                        bbox=dict(boxstyle="round,pad=0.35", fc=NERO, ec="#ff8a65", lw=1) if errore else None)
                 for t in leg.get_texts():
                     t.set_color(ORO)
             else:
