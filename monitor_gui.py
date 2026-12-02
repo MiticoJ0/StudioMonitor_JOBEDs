@@ -3350,6 +3350,151 @@ def complesso(mag_db, fase_gradi):
     return 10 ** (np.asarray(mag_db) / 20.0) * np.exp(1j * np.radians(fase_gradi))
 
 
+# ------------------------------------------------------------------ CROSSOVER
+XO_ASSI = [(1, 0), (0, 1), (-1, 0), (0, -1)]
+
+
+def morsetti_componente(c):
+    """Morsetti di un componente dello schema (in passi di griglia): A, B (la massa solo A)."""
+    if c["tipo"] == "M":
+        return [(c["x"], c["y"])]
+    dx, dy = XO_ASSI[c["rot"] % 4]
+    return [(c["x"], c["y"]), (c["x"] + 4 * dx, c["y"] + 4 * dy)]
+
+
+def impedenza_driver(zma, ts, f=GRIGLIA_F):
+    """Impedenza complessa del driver: dal file ZMA (modulo + fase; senza fase si usa
+    la fase minima del modulo) oppure dal modello T/S Re + jωLe + Res/(1 + jQms(f/fs − fs/f))."""
+    if zma is not None:
+        fz, mod, fase = zma
+        m = su_griglia(fz, np.maximum(mod, 1e-6), f)
+        if fase is not None:
+            ph = su_griglia(fz, fase, f)
+        else:
+            ph = fase_minima(f, 20 * np.log10(m))
+        return m * np.exp(1j * np.radians(ph))
+    t = ts_completi(ts)
+    if not all(k in t for k in ("Re", "Fs", "Qms", "Qes")):
+        return None
+    w = 2 * np.pi * f
+    Res = t["Re"] * t["Qms"] / t["Qes"]
+    Le = t.get("Le", 0.0) * 1e-3
+    return t["Re"] + 1j * w * Le + Res / (1 + 1j * t["Qms"] * (f / t["Fs"] - t["Fs"] / f))
+
+
+def simula_crossover(comp, fili, impedenze, f=GRIGLIA_F):
+    """Analisi nodale modificata (MNA) del circuito disegnato, a ogni frequenza.
+    comp: componenti dello schema; fili: segmenti [x1, y1, x2, y2];
+    impedenze: nome driver -> Z complessa. Restituisce (tensioni, errori):
+    tensioni = lista di (indice componente, nome driver, V ai capi col segno del +)."""
+    errori = []
+    # 1) nodi: punti uniti dai fili (anche a T, a metà di un filo)
+    padre = {}
+
+    def trova(a):
+        padre.setdefault(a, a)
+        while padre[a] != a:
+            padre[a] = padre[padre[a]]
+            a = padre[a]
+        return a
+
+    def unisci(a, b):
+        padre[trova(a)] = trova(b)
+    punti = set()
+    for c in comp:
+        punti.update(morsetti_componente(c))
+    for x1, y1, x2, y2 in fili:
+        punti.update([(x1, y1), (x2, y2)])
+        unisci((x1, y1), (x2, y2))
+    for (x, y) in punti:
+        for x1, y1, x2, y2 in fili:
+            if (x1 == x2 == x and min(y1, y2) <= y <= max(y1, y2)) or \
+               (y1 == y2 == y and min(x1, x2) <= x <= max(x1, x2)):
+                unisci((x, y), (x1, y1))
+    for q in punti:
+        trova(q)
+    # 2) massa: le masse disegnate, altrimenti il morsetto − del generatore
+    generatori = [c for c in comp if c["tipo"] == "G"]
+    if not generatori:
+        return [], ["manca il generatore"]
+    masse = {trova(morsetti_componente(c)[0]) for c in comp if c["tipo"] == "M"}
+    if not masse:
+        masse = {trova(morsetti_componente(generatori[0])[1])}
+    nodi = sorted({trova(q) for q in punti} - masse)
+    indice = {n: i for i, n in enumerate(nodi)}
+    for m_ in masse:
+        indice[m_] = -1
+    n, F = len(nodi), len(f)
+    N = n + len(generatori)
+    A = np.zeros((F, N, N), complex)
+    b = np.zeros((F, N), complex)
+    A[:, range(n), range(n)] += 1e-9                     # nodi isolati: niente matrice singolare
+    w = 2 * np.pi * f
+
+    def ammettenza(i, j, y):
+        if i >= 0:
+            A[:, i, i] += y
+        if j >= 0:
+            A[:, j, j] += y
+        if i >= 0 and j >= 0:
+            A[:, i, j] -= y
+            A[:, j, i] -= y
+    driver = []
+    for k, c in enumerate(comp):
+        if c["tipo"] in ("M", "G"):
+            continue
+        pa, pb = (indice[trova(q)] for q in morsetti_componente(c))
+        if c["tipo"] == "S":
+            Z = impedenze.get(c["nome"])
+            if c["nome"] not in impedenze:
+                errori.append(f"{c['nome']}: scegli il driver (doppio clic)")
+                continue
+            if Z is None:
+                errori.append(f"{c['nome']}: manca lo ZMA o i T/S (Re, Fs, Qms, Qes)")
+                continue
+            ammettenza(pa, pb, 1 / Z)
+            driver.append((k, c, pa, pb))
+            continue
+        try:
+            v = float(c["valore"])
+        except (KeyError, ValueError):
+            errori.append(f"{c['nome']}: valore ND")
+            continue
+        y = {"R": lambda: np.full(F, 1 / v, complex), "L": lambda: 1 / (1j * w * v * 1e-3),
+             "C": lambda: 1j * w * v * 1e-6}[c["tipo"]]()
+        ammettenza(pa, pb, y)
+    for g, c in enumerate(generatori):
+        pa, pb = (indice[trova(q)] for q in morsetti_componente(c))
+        try:
+            vin = float(c["valore"])
+        except (KeyError, ValueError):
+            vin = 2.83                                   # ND: 2,83 V (1 W su 8 Ω), come le misure SPL
+        r_ = n + g
+        for p_, s_ in ((pa, 1), (pb, -1)):
+            if p_ >= 0:
+                A[:, p_, r_] += s_
+                A[:, r_, p_] += s_
+        b[:, r_] = vin
+    if errori:
+        return [], errori
+    try:
+        X = np.linalg.solve(A, b[..., None])[..., 0]
+    except np.linalg.LinAlgError:
+        return [], ["circuito non risolvibile (generatore in corto?)"]
+    if not np.all(np.isfinite(X)):
+        return [], ["circuito non risolvibile"]
+
+    def tensione(i):
+        return np.zeros(F, complex) if i < 0 else X[:, i]
+    risultati = []
+    for k, c, pa, pb in driver:
+        V = tensione(pa) - tensione(pb)
+        if c.get("inverti"):                              # il + del driver è sul morsetto B
+            V = -V
+        risultati.append((k, c["nome"], V))
+    return risultati, []
+
+
 def ts_completi(ts):
     """Completa i T/S che si possono ricavare (unità del pannello: L, mm/N, cm², mH, g)."""
     t = {k: v for k, v in ts.items() if v is not None}
@@ -4152,17 +4297,21 @@ class App(tk.Tk):
                 t.remove()
             tracciate = []
             finali = {nome: curve["finale"] for nome, curve in self._curve_el.items() if "finale" in curve}
+            finali, avviso, col_crossover = self._xo_applica(finali)
             totale = self.ve["totale"].get() == "1" and finali
             if self.ve["singoli"].get() == "1":
                 for nome, H in finali.items():
-                    if self.ve[f"vedi_{nome}"].get() != "1":
+                    if self.ve[f"vedi_{nome.split(' ')[0]}"].get() != "1":
                         continue
-                    ax.plot(GRIGLIA_F, 20 * np.log10(np.abs(H)), color=self.COLORI_EL[nome],
+                    ax.plot(GRIGLIA_F, 20 * np.log10(np.maximum(np.abs(H), 1e-9)),
+                            color=self.COLORI_EL[nome.split(" ")[0]],
                             lw=1.3 if totale else 1.6, alpha=0.4 if totale else 1.0, label=nome)
                     tracciate.append(H)
             if totale:
                 # somma complessa (con la fase) delle risposte di tutti i driver
-                invertiti = {c["nome"] for c in self.circuito["comp"] if c["tipo"] == "S" and c.get("inverti")}
+                # senza crossover la polarità si applica qui; col crossover è già nella tensione
+                invertiti = set() if col_crossover else \
+                    {c["nome"] for c in self.circuito["comp"] if c["tipo"] == "S" and c.get("inverti")}
                 somma = np.sum([-H if nome in invertiti else H for nome, H in finali.items()], axis=0)
                 ax.plot(GRIGLIA_F, 20 * np.log10(np.maximum(np.abs(somma), 1e-9)), color="#f1dea6",
                         lw=1.9, label="Totale", zorder=5)
@@ -4170,6 +4319,8 @@ class App(tk.Tk):
             if tracciate:
                 ax.set_ylim(*self._limiti_db(tracciate))
                 leg = ax.legend(loc="lower center", fontsize=8, frameon=False, ncol=4)
+                ax.text(0.01, 0.98, avviso, transform=ax.transAxes, ha="left", va="top", fontsize=8,
+                        color=ORO if col_crossover else ARGENTO_SC)
                 for t in leg.get_texts():
                     t.set_color(ORO)
             else:
@@ -4633,6 +4784,30 @@ class App(tk.Tk):
             c.pop("inverti", None)
         self._xo_cambiato()
 
+    def _xo_applica(self, finali):
+        """Se nel CROSSOVER ci sono un generatore e almeno un driver, le curve diventano
+        quelle filtrate: SPL del driver × (tensione ai suoi capi / 2,83 V).
+        Restituisce (curve, scritta per il grafico, True se filtrate)."""
+        circ = getattr(self, "circuito", {"comp": [], "fili": []})
+        comp = circ["comp"]
+        if not any(c["tipo"] == "G" for c in comp) or not any(c["tipo"] == "S" for c in comp):
+            return finali, "senza crossover (metti generatore e driver nel CROSSOVER)", False
+        impedenze = {}
+        for nome in self.XO_DRIVER:
+            impedenze[nome] = impedenza_driver(self.ve.get(f"{nome}_ZMA_dati"), self._ts_driver(nome))
+        risultati, errori = simula_crossover(comp, circ["fili"], impedenze)
+        if errori:
+            return finali, "crossover non calcolato: " + "; ".join(errori[:3]), False
+        curve = {}
+        for _k, nome, V in risultati:
+            if nome not in finali:
+                return finali, f"crossover non calcolato: {nome} senza risposta (T/S o FRD)", False
+            chiave = nome
+            while chiave in curve:                       # due driver uguali nel circuito
+                chiave += " "
+            curve[chiave] = finali[nome] * V / 2.83
+        return curve, "con crossover", True
+
     def _xo_aggiorna_lista(self):
         """COMPONENTI FILTRI: nome e valore (ND = non definito) di ogni componente."""
         if not hasattr(self, "_xo_lista"):
@@ -4741,8 +4916,7 @@ class App(tk.Tk):
 
     def _xo_ritotale(self):
         """Col Totale acceso la polarità dei driver cambia la somma: si ridisegna."""
-        if getattr(self, "ve", {}).get("totale") is not None and self.ve["totale"].get() == "1" \
-                and hasattr(self, "_curve_el"):
+        if hasattr(self, "_curve_el") and getattr(self, "ve", {}).get("totale") is not None:
             self._disegna_risposta_el()
 
     def _xo_copia(self):
