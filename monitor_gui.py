@@ -4465,6 +4465,11 @@ class App(tk.Tk):
         ts.bind("<B1-Motion>", self._xo_trascina)
         ts.bind("<ButtonRelease-1>", self._xo_rilascia)
         ts.bind("<Double-Button-1>", self._xo_doppio)
+        # rotella sopra un componente = valore su/giù (Ctrl = passi 10 volte più fini)
+        ts.bind("<MouseWheel>", lambda e: self._xo_rotella(e, 1 if e.delta > 0 else -1))
+        ts.bind("<Button-4>", lambda e: self._xo_rotella(e, 1))
+        ts.bind("<Button-5>", lambda e: self._xo_rotella(e, -1))
+        self._xo_rotella_attesa = None
         self.bind_all("<KeyPress-r>", self._xo_tasto_r, add="+")
         self.bind_all("<KeyPress-R>", self._xo_tasto_r, add="+")
         self._xo_editor = None
@@ -4811,6 +4816,47 @@ class App(tk.Tk):
                 chiave += " "
             curve[chiave] = finali[nome] * V / 2.83
         return curve, "con crossover", True
+
+    XO_PARTENZA = {"L": 1.0, "C": 10.0, "R": 1.0, "G": 2.83}
+
+    def _xo_rotella(self, e, verso):
+        """Rotella sul componente: avanti = valore più alto, indietro = più basso.
+        Il passo segue la cifra prima della più significativa: 4,3 → 0,1 · 33 → 1 · 470 → 10;
+        con Ctrl il passo è 10 volte più fine. ND parte da un valore tipico."""
+        sotto = self._xo_componente_sotto(e.x, e.y)
+        if not sotto or sotto[0] != "comp":
+            return
+        c = self.circuito["comp"][sotto[1]]
+        if c["tipo"] not in self.XO_PARTENZA:
+            return
+        if self._xo_editor:
+            self._xo_chiudi_editor(salva=True)
+        try:
+            v = float(c["valore"])
+        except (KeyError, ValueError):
+            v = None
+        if v is None:
+            nuovo = self.XO_PARTENZA[c["tipo"]]
+        else:
+            fine = 2 if (e.state & 0x0004) else 1                    # Ctrl premuto
+            rif = v if verso > 0 else v * 0.999                      # scendendo: passo della decade sotto
+            passo = 10.0 ** (np.floor(np.log10(rif)) - fine)
+            nuovo = round((v + verso * passo) / passo) * passo
+            if nuovo <= 0:
+                return
+            nuovo = float(f"{nuovo:.6g}")
+        c["valore"] = f"{nuovo:g}"
+        self._disegna_circuito()
+        self._xo_ritotale()
+        # nella cronologia (Ctrl+Z) e nell'asterisco entra una volta sola, a rotella ferma
+        if self._xo_rotella_attesa:
+            self.after_cancel(self._xo_rotella_attesa)
+        self._xo_rotella_attesa = self.after(500, self._xo_fine_rotella)
+        return "break"
+
+    def _xo_fine_rotella(self):
+        self._xo_rotella_attesa = None
+        self._xo_cambiato()
 
     def _xo_imposta_dcr(self, c, var):
         """DCR della bobina (Ω): nel calcolo è una resistenza in serie alla L."""
