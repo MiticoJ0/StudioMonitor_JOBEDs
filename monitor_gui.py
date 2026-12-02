@@ -4303,6 +4303,12 @@ class App(tk.Tk):
                     curve["finale"] = curve["enclosure"] * D
                 elif "datasheet" in curve:
                     curve["finale"] = curve["diffraction"]
+            # fase della curva finale = fase MINIMA del suo modulo, come fanno i merger
+            # (VituixCAD compreso): la fase dei file FRD contiene spesso un ritardo di
+            # misura arbitrario, diverso per ogni driver, che nella somma crea buchi finti
+            if "finale" in curve:
+                mdb = 20 * np.log10(np.maximum(np.abs(curve["finale"]), 1e-9))
+                curve["finale"] = complesso(mdb, fase_minima(f, mdb))
             curve["_note"] = note
             self._curve_el[nome] = curve
         # riquadro CASSA: woofer
