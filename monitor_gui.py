@@ -3811,14 +3811,28 @@ class App(tk.Tk):
         # TOTALE = somma dei driver · SINGOLI = curve dei driver (trasparenti se c'è il totale)
         # · Woofer / Midwoofer / Tweeter = quali curve singole si vedono
         fila = tk.Frame(c.interno, bg=NERO)
-        fila.place(relx=0.0, rely=1.0, x=px(30), y=px(4), anchor="sw")
+        fila.place(relx=0.0, rely=1.0, x=px(30), y=px(-1), anchor="sw")
         for chiave, testo, val in (("totale", "Totale", "0"), ("singoli", "Singoli", "1"),
                                    ("vedi_Woofer", "Woofer", "1"), ("vedi_Midwoofer", "Midwoofer", "1"),
                                    ("vedi_Tweeter", "Tweeter", "1")):
             self.ve[chiave] = tk.StringVar(value=val)
-            riq = Cornice(fila, raggio=8, margine=2, adatta=True)
-            Spunta(riq.interno, testo, self.ve[chiave], self.f_mono_p, lato=14).pack(padx=px(6), pady=px(2))
-            riq.pack(side="left", padx=(0, px(6)) if chiave == "singoli" else (0, px(2)))
+            # riquadretto sottile: un filo d'oro arrotondato da 1 px (non la cornice spessa)
+            riq = tk.Canvas(fila, bg=NERO, highlightthickness=0, bd=0)
+            sp = Spunta(riq, testo, self.ve[chiave], self.f_mono_p, lato=13)
+            pw, ph = px(7), px(3)
+            W, H = int(sp.winfo_reqwidth() + 2 * pw), int(sp.winfo_reqheight() + 2 * ph)
+            riq.configure(width=W, height=H)
+            rr = px(5)
+            x1, y1 = W - 1, H - 1
+            for x0_, y0_, a in ((0, 0, 90), (x1 - 2 * rr, 0, 0), (x1 - 2 * rr, y1 - 2 * rr, 270),
+                                (0, y1 - 2 * rr, 180)):
+                riq.create_arc(x0_, y0_, x0_ + 2 * rr, y0_ + 2 * rr, start=a, extent=90, style="arc",
+                               outline=ORO_MEDIO, width=1)
+            for xa, ya, xb, yb in ((rr, 0, x1 - rr, 0), (rr, y1, x1 - rr, y1), (0, rr, 0, y1 - rr),
+                                   (x1, rr, x1, y1 - rr)):
+                riq.create_line(xa, ya, xb, yb, fill=ORO_MEDIO, width=1)
+            riq.create_window(pw, ph, window=sp, anchor="nw")
+            riq.pack(side="left", padx=(0, px(8)) if chiave == "singoli" else (0, px(3)))
             self.ve[chiave].trace_add("write", lambda *_: (self._disegna_risposta_el(), self._aggiorna_nome()))
 
         # --- crossover (schema)
