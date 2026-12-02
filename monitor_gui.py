@@ -3993,7 +3993,7 @@ class App(tk.Tk):
         # --- driver: parametri T/S e file FRD / ZMA
         # alto quanto il contenuto: sotto restano liberi gli arabeschi dello sfondo
         c = Cornice(corpo, raggio=14, margine=4, adatta=True)
-        c.grid(row=0, column=2, rowspan=3, sticky="new")
+        c.grid(row=0, column=2, rowspan=2, sticky="new")
         # sotto ai DRIVER: gli arabeschi coi riccioli che cadevano sotto il circuito
         self._corpo_el, self._cornice_driver = corpo, c
         self._fil_destra = tk.Label(corpo, bd=0, bg=NERO, highlightthickness=0)
@@ -4031,7 +4031,9 @@ class App(tk.Tk):
                         fg=ARGENTO_SC).grid(row=5, column=0, columnspan=6, sticky="w", pady=(4, 0))
 
         c = Cornice(corpo, raggio=12, margine=3)
-        c.grid(row=2, column=1, sticky="nsew", padx=(0, 8))
+        c.grid(row=2, column=1, columnspan=2, sticky="nsew")      # su tutta la riga
+        self._cornice_componenti = c
+        c.bind("<Configure>", lambda _e: self._programma_fil_destra(), add="+")
         f = c.interno
         TitoloCerchi(f, "COMPONENTI\nFILTRI", self.f_titolo, 15).grid(row=0, column=0, columnspan=3,
                                                                         sticky="w", pady=(0, 6))
@@ -4972,7 +4974,8 @@ class App(tk.Tk):
             return
         x0 = c.winfo_x()
         y0 = c.winfo_y() + c.winfo_height() + px(4)
-        w, h = c.winfo_width(), corpo.winfo_height() - y0
+        fondo = self._cornice_componenti.winfo_y() - px(4)          # fino al riquadro COMPONENTI
+        w, h = c.winfo_width(), fondo - y0
         if w < 20 or h < 20:
             lab.place_forget()
             return
