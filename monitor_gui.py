@@ -603,6 +603,50 @@ def immagine_filigrana(W, H):
     return img
 
 
+def ornamento_orokin(w, h):
+    """Un ornamento unico e simmetrico, tenue: anello con rombo al centro, mezzaluna
+    sopra, due fili che scendono ai lati e finiscono in un ricciolo."""
+    ss = 3
+    img = Image.new("RGB", (w * ss, h * ss), NERO)
+    d = ImageDraw.Draw(img)
+    tenue, vivo = T("#54482d"), T("#6b5a36")
+    cx, cy = w / 2 * ss, h * 0.48 * ss
+    R = min(w * 0.30, h * 0.36) * ss
+    lw = max(1, int(1.1 * ss))
+
+    def linea(P, col=tenue, lw=lw):
+        d.line([tuple(p) for p in P], fill=col, width=lw, joint="curve")
+
+    def rombo(x, y, e, col=vivo):
+        d.polygon([(x, y - e), (x + e * 0.6, y), (x, y + e), (x - e * 0.6, y)], fill=col)
+
+    # anello centrale e rombo
+    r0 = R * 0.16
+    d.ellipse([cx - r0, cy - r0, cx + r0, cy + r0], outline=vivo, width=lw)
+    rombo(cx, cy, r0 * 0.55)
+    # mezzaluna sopra: due archi concentrici
+    for rr, a0, a1 in ((R, 205, 335), (R * 1.07, 228, 312)):
+        a = np.radians(np.linspace(a0, a1, 120))
+        linea(np.column_stack([cx + rr * np.cos(a), cy + 0.25 * R + rr * np.sin(a)]))
+    for a in (205, 335):
+        rombo(cx + R * np.cos(np.radians(a)), cy + 0.25 * R + R * np.sin(np.radians(a)), R * 0.035)
+    # due fili simmetrici dall'anello, che scendono e finiscono in un ricciolo
+    for verso in (-1, 1):
+        t = np.linspace(0, 1, 200)
+        x = cx + verso * (r0 + t * R * 1.25)
+        y = cy + R * 0.55 * np.sin(np.pi * t) ** 2 * t
+        linea(np.column_stack([x, y]))
+        ang = np.linspace(0, 2.6 * np.pi, 120)
+        rr = R * 0.12 * np.exp(-0.25 * ang)
+        sx = x[-1] + verso * (rr * np.sin(ang))
+        sy = y[-1] - R * 0.12 + rr * np.cos(ang)
+        linea(np.column_stack([sx, sy]))
+    # filo sottile sotto, con un piccolo rombo
+    linea([(cx - R * 0.5, cy + R * 0.42), (cx + R * 0.5, cy + R * 0.42)], lw=max(1, ss))
+    rombo(cx, cy + R * 0.42, R * 0.04)
+    return img.resize((w, h), Image.LANCZOS)
+
+
 def sfondo_filigrana(frame, radice):
     """Mette gli arabeschi dietro a un contenitore: un'etichetta con la parte di
     filigrana che cade nella sua posizione, abbassata sotto tutti gli altri widget.
@@ -4588,8 +4632,8 @@ class App(tk.Tk):
         self._fil_attesa = self.after(150, self._disegna_fil_destra)
 
     def _disegna_fil_destra(self):
-        """Nello spazio libero sotto il riquadro DRIVER mette il pezzo di filigrana
-        che sta sotto il foglio del CROSSOVER (quello con i riccioli)."""
+        """Nello spazio libero sotto il riquadro DRIVER: un solo ornamento sobrio,
+        simmetrico, in stile Orokin (fili d'oro sottili, mezzaluna, riccioli)."""
         self._fil_attesa = None
         corpo, c, lab = self._corpo_el, self._cornice_driver, self._fil_destra
         ts = getattr(self, "tela_schema", None)
@@ -4601,15 +4645,8 @@ class App(tk.Tk):
         if w < 20 or h < 20:
             lab.place_forget()
             return
-        W, H = self.winfo_width(), self.winfo_height()
-        cx = ts.winfo_rootx() - self.winfo_rootx() + ts.winfo_width() / 2
-        cy = ts.winfo_rooty() - self.winfo_rooty() + ts.winfo_height() / 2
-        X = int(np.clip(cx - w / 2, 0, max(0, W - w)))
-        Y = int(np.clip(cy - h / 2, 0, max(0, H - h)))
         with tema(self._tema_xo):
-            tutta = immagine_filigrana(W, H)
-            pezzo = tutta.crop((X, Y, X + w, Y + h))
-            self._fil_img = ImageTk.PhotoImage(pezzo)
+            self._fil_img = ImageTk.PhotoImage(ornamento_orokin(w, h))
         lab.configure(image=self._fil_img)
         lab.place(x=x0, y=y0, width=w, height=h)
         tk.Misc.lower(lab, c)
