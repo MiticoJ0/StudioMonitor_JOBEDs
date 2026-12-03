@@ -902,7 +902,10 @@ class Cornice(tk.Canvas):
         # distanza del contenuto dal bordo: spessore della sfumatura + parte curva
         self.inset = len(self.strati) + px(int(raggio * 0.35) + margine)
         self.interno = tk.Frame(self, bg=NERO)
-        if adatta:
+        if adatta == "altezza":                  # larga quanto il posto, alta quanto il contenuto
+            self.interno.place(x=self.inset, y=self.inset, relwidth=1, width=-2 * self.inset)
+            self.interno.bind("<Configure>", self._adatta_misura)
+        elif adatta:
             self.interno.place(x=self.inset, y=self.inset)
             self.interno.bind("<Configure>", self._adatta_misura)
         else:
@@ -911,6 +914,9 @@ class Cornice(tk.Canvas):
         self.bind("<Configure>", self._programma)
 
     def _adatta_misura(self, _e=None):
+        if self.adatta == "altezza":
+            self.configure(height=self.interno.winfo_reqheight() + 2 * self.inset)
+            return
         self.configure(width=self.interno.winfo_reqwidth() + 2 * self.inset,
                        height=self.interno.winfo_reqheight() + 2 * self.inset)
 
@@ -3576,6 +3582,9 @@ def simula_crossover(comp, fili, impedenze, f=GRIGLIA_F):
 
     def tensione(i):
         return np.zeros(F, complex) if i < 0 else X[:, i]
+    # potenza attiva erogata dai generatori (V e I efficaci): P = |Re(V·I*)|
+    simula_crossover.potenza_in = sum(np.abs(np.real(b[:, n + g] * np.conj(X[:, n + g])))
+                                      for g in range(len(generatori)))
     risultati = []
     for k, c, pa, pb in driver:
         V = tensione(pa) - tensione(pb)
@@ -4094,41 +4103,160 @@ class App(tk.Tk):
         for i, nome in enumerate(("Woofer", "Midwoofer", "Tweeter"), start=1):
             self._sezione_driver_el(c.interno, i, nome)
 
-        # --- sotto: cassa, componenti, modelli STL
-        c = Cornice(corpo, raggio=12, margine=3)
-        c.grid(row=2, column=0, sticky="nsew", padx=(0, 8))
-        f = c.interno
-        TitoloCerchi(f, "CASSA", self.f_titolo, 15).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
-        # due colonne: risultati del woofer a sinistra, scelte a destra
-        voci = [(1, 0, "Qtc", "", "cella"), (2, 0, "fc", "Hz", "cella"), (3, 0, "Volume", "L", "cella"),
-                (4, 0, "Fb", "Hz", "cella"),
-                (1, 3, "Qa", "", "100"), (2, 3, "Ql", "", "7"), (3, 3, "Qtc ob.", "", "0.707"),
-                (4, 3, "Vb ob.", "L", "cella")]
-        for r, c0, nome, unita, tipo in voci:
-            chiave = "cassa_" + nome
-            self._etichetta(f, nome, font=self.f_mono_p).grid(row=r, column=c0, sticky="w", pady=2,
-                                                             padx=(14 if c0 else 0, 0))
-            if tipo == "cella":
-                self.ve[chiave] = tk.StringVar(value="—")
-                CellaValore(f, self.ve[chiave], self.f_numero, 64).grid(row=r, column=c0 + 1, padx=(6, 3), pady=2)
-            else:                                 # perdite e Qtc obiettivo: si scelgono
-                self.ve[chiave] = tk.StringVar(value=tipo)
-                self.ve[chiave].trace_add("write", lambda *_: self._programma_elettrica())
-                Campo(f, self.ve[chiave], 5, self.f_numero).grid(row=r, column=c0 + 1, padx=(6, 3), pady=2)
-            self._etichetta(f, unita, font=self.f_mono_p).grid(row=r, column=c0 + 2, sticky="w")
-        self._etichetta(f, "woofer · Vb ob. = volume per il Qtc obiettivo", font=self.f_mono_p,
-                        fg=ARGENTO_SC).grid(row=5, column=0, columnspan=6, sticky="w", pady=(4, 0))
+        # --- CASSA: il riquadro sta nella scheda Meccanica; qui restano solo le variabili
+        for nome, val in (("Qtc", "—"), ("fc", "—"), ("Volume", "—"), ("Fb", "—"), ("Vb ob.", "—"),
+                          ("Qa", "100"), ("Ql", "7"), ("Qtc ob.", "0.707")):
+            self.ve["cassa_" + nome] = tk.StringVar(value=val)
+            if nome in ("Qa", "Ql", "Qtc ob."):
+                self.ve["cassa_" + nome].trace_add("write", lambda *_: self._programma_elettrica())
 
-        c = Cornice(corpo, raggio=12, margine=3)
-        c.grid(row=2, column=1, columnspan=2, sticky="nsew")      # su tutta la riga
-        self._cornice_componenti = c
+        # --- ANALISI POTENZA: accanto al crossover, stessa misura
+        c = Cornice(corpo, raggio=14, margine=4)
+        c.grid(row=1, column=2, sticky="nsew", pady=(0, 8))
+        self._cornice_potenza = c
         c.bind("<Configure>", lambda _e: self._programma_fil_destra(), add="+")
+        TitoloCerchi(c.interno, "ANALISI POTENZA", self.f_titolo, 18).pack(anchor="w", pady=(0, 4))
+        self.fig_pot = Figure(figsize=(4.5, 2.0), dpi=100, facecolor=NERO)
+        self.ax_pot = self.fig_pot.add_subplot(111)
+        self.canvas_pot = FigureCanvasTkAgg(self.fig_pot, master=c.interno)
+        self.canvas_pot.get_tk_widget().configure(bg=NERO, highlightthickness=0)
+        self.canvas_pot.get_tk_widget().pack(fill="both", expand=True)
+        fila = tk.Frame(c.interno, bg=NERO)
+        fila.place(relx=0.0, rely=1.0, x=px(30), y=px(-1), anchor="sw")
+        for chiave, testo, val in (("pot_totale", "Totale", "1"), ("pot_singoli", "Singoli", "1"),
+                                   ("pot_Woofer", "Woofer", "1"), ("pot_Midwoofer", "Midwoofer", "1"),
+                                   ("pot_Tweeter", "Tweeter", "1")):
+            self.ve[chiave] = tk.StringVar(value=val)
+            self._spunta_sottile(fila, testo, self.ve[chiave]).pack(
+                side="left", padx=(0, px(8)) if chiave == "pot_singoli" else (0, px(3)))
+            self.ve[chiave].trace_add("write", lambda *_: (self._disegna_potenza(), self._aggiorna_nome()))
+
+        # --- COMPONENTI FILTRI: sotto al crossover, largo quanto lui, con lo slide orizzontale
+        c = Cornice(corpo, raggio=12, margine=3, adatta="altezza")  # alta quanto l'elenco
+        c.grid(row=2, column=0, columnspan=2, sticky="ew", padx=(0, 8))
+        self._cornice_componenti = c
         f = c.interno
-        TitoloCerchi(f, "COMPONENTI\nFILTRI", self.f_titolo, 15).grid(row=0, column=0, columnspan=3,
-                                                                        sticky="w", pady=(0, 6))
-        # elenco dei componenti messi nel CROSSOVER (si riempie da solo)
-        self._xo_lista = self._frame(f)
-        self._xo_lista.grid(row=1, column=0, columnspan=3, sticky="nw")
+        TitoloCerchi(f, "COMPONENTI FILTRI", self.f_titolo, 15).pack(anchor="w", pady=(0, 6))
+        self._xo_tela_lista = tk.Canvas(f, bg=NERO, highlightthickness=0, bd=0, height=px(60), width=px(300))
+        self._xo_tela_lista.pack(fill="both", expand=True)
+        self._xo_lista = self._frame(self._xo_tela_lista)
+        self._xo_tela_lista.create_window(0, 0, window=self._xo_lista, anchor="nw")
+        self._xo_slide = tk.Canvas(f, bg=NERO, highlightthickness=0, bd=0, height=px(12), cursor="hand2")
+        self._xo_slide.pack(fill="x", pady=(4, 0))
+        self._xo_lista.bind("<Configure>", lambda _e: self._xo_slide_aggiorna())
+        self._xo_tela_lista.bind("<Configure>", lambda _e: self._xo_slide_aggiorna())
+        self._xo_slide.bind("<Configure>", lambda _e: self._xo_slide_aggiorna())
+        self._xo_slide.bind("<Button-1>", self._xo_slide_trascina)
+        self._xo_slide.bind("<B1-Motion>", self._xo_slide_trascina)
+        for w in (self._xo_tela_lista, self._xo_slide, self._xo_lista):
+            w.bind("<MouseWheel>", lambda e: self._xo_slide_rotella(-1 if e.delta > 0 else 1))
+            w.bind("<Button-4>", lambda _e: self._xo_slide_rotella(-1))
+            w.bind("<Button-5>", lambda _e: self._xo_slide_rotella(1))
+
+    def _spunta_sottile(self, genitore, testo, var):
+        """Spunta dentro un riquadretto con filo d'oro da 1 px (come sotto la risposta)."""
+        riq = tk.Canvas(genitore, bg=NERO, highlightthickness=0, bd=0)
+        sp = Spunta(riq, testo, var, self.f_mono_p, lato=13)
+        pw, ph = px(7), px(3)
+        W, H = int(sp.winfo_reqwidth() + 2 * pw), int(sp.winfo_reqheight() + 2 * ph)
+        riq.configure(width=W, height=H)
+        rr = px(5)
+        x1, y1 = W - 1, H - 1
+        for x0_, y0_, a in ((0, 0, 90), (x1 - 2 * rr, 0, 0), (x1 - 2 * rr, y1 - 2 * rr, 270),
+                            (0, y1 - 2 * rr, 180)):
+            riq.create_arc(x0_, y0_, x0_ + 2 * rr, y0_ + 2 * rr, start=a, extent=90, style="arc",
+                           outline=ORO_MEDIO, width=1)
+        for xa, ya, xb, yb in ((rr, 0, x1 - rr, 0), (rr, y1, x1 - rr, y1), (0, rr, 0, y1 - rr),
+                               (x1, rr, x1, y1 - rr)):
+            riq.create_line(xa, ya, xb, yb, fill=ORO_MEDIO, width=1)
+        riq.create_window(pw, ph, window=sp, anchor="nw")
+        return riq
+
+    # --- slide orizzontale dei COMPONENTI
+    def _xo_slide_aggiorna(self):
+        t, sl = self._xo_tela_lista, self._xo_slide
+        Wc, Wl = max(t.winfo_width(), 1), max(self._xo_lista.winfo_reqwidth(), 1)
+        t.configure(scrollregion=(0, 0, Wl, self._xo_lista.winfo_reqheight()))
+        if int(t.cget("height")) != self._xo_lista.winfo_reqheight():      # alta quanto l'elenco
+            t.configure(height=max(px(30), self._xo_lista.winfo_reqheight()))
+        sl.delete("all")
+        if Wl <= Wc:                                   # tutto visibile: niente slide
+            t.xview_moveto(0)
+            return
+        Ws, H = max(sl.winfo_width(), 1), sl.winfo_height()
+        a, b_ = t.xview()
+        y = H / 2
+        sl.create_line(px(4), y, Ws - px(4), y, fill=ORO_SCURO, width=max(1, px(2)), capstyle="round")
+        x0, x1 = px(4) + a * (Ws - px(8)), px(4) + b_ * (Ws - px(8))
+        sl.create_line(x0, y, x1, y, fill=ORO_MEDIO, width=max(4, px(7)), capstyle="round")
+
+    def _xo_slide_trascina(self, e):
+        t, sl = self._xo_tela_lista, self._xo_slide
+        a, b_ = t.xview()
+        Ws = max(sl.winfo_width() - px(8), 1)
+        pos = (e.x - px(4)) / Ws - (b_ - a) / 2
+        t.xview_moveto(min(max(pos, 0), 1 - (b_ - a)))
+        self._xo_slide_aggiorna()
+
+    def _xo_slide_rotella(self, verso):
+        self._xo_tela_lista.xview_scroll(verso * 3, "units")
+        self._xo_slide_aggiorna()
+
+    def _disegna_potenza(self):
+        """ANALISI POTENZA: potenza attiva su ciascun driver P = |V|²·Re(1/Z) e potenza
+        totale erogata dal generatore (comprende quella persa in R e DCR)."""
+        if not hasattr(self, "ax_pot"):
+            return
+        with tema("Oltremare"):
+            ax = self.ax_pot
+            ax.clear()
+            ax.set_facecolor(NERO_CAMPO)
+            for lato in ax.spines.values():
+                lato.set_color(ORO_MEDIO)
+            ax.set_xscale("log")
+            ax.set_yscale("log")
+            ax.set_xlim(20, 20000)
+            ax.set_xticks([20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000])
+            ax.set_xticklabels(["20", "50", "100", "200", "500", "1k", "2k", "5k", "10k", "20k"])
+            ax.tick_params(colors=ARGENTO_SC, labelsize=8 * TESTO_K)
+            ax.grid(True, which="major", color=ORO_SCURO, lw=0.6)
+            ax.set_ylabel("W", color=ORO, fontsize=9 * TESTO_K)
+            ax.set_xlabel("Hz", color=ORO, fontsize=9 * TESTO_K, loc="right")
+            self.fig_pot.subplots_adjust(left=0.10, right=0.98, top=0.95, bottom=0.22)
+            sim = self._xo_simula()
+            if sim is None or sim[1]:
+                testo = "metti generatore e driver nel CROSSOVER" if sim is None else \
+                    "potenza non calcolata: " + "; ".join(sim[1][:2])
+                ax.set_yscale("linear")
+                ax.set_yticks([])
+                ax.text(0.5, 0.5, testo, transform=ax.transAxes, ha="center", va="center",
+                        color=ARGENTO_SC, fontsize=9 * TESTO_K)
+                self.canvas_pot.draw_idle()
+                return
+            risultati, _err, impedenze, p_in = sim
+            curve = []
+            if self.ve["pot_singoli"].get() == "1":
+                for _k, nome, V in risultati:
+                    if self.ve.get(f"pot_{nome}", tk.StringVar(value="1")).get() != "1":
+                        continue
+                    P = np.abs(V) ** 2 * np.real(1 / impedenze[nome])
+                    ax.plot(GRIGLIA_F, np.maximum(P, 1e-9), color=self.COLORI_EL.get(nome, ORO), lw=1.6,
+                            label=nome)
+                    curve.append(P)
+            if self.ve["pot_totale"].get() == "1" and p_in is not None:
+                ax.plot(GRIGLIA_F, np.maximum(p_in, 1e-9), color="#f1dea6", lw=1.9, label="Totale", zorder=5)
+                curve.append(p_in)
+            if curve:
+                alto = max(float(np.max(c_)) for c_ in curve)
+                ax.set_ylim(alto / 1e4, alto * 2)
+                vin = next((float(c_.get("valore", 2.83)) for c_ in self.circuito["comp"] if c_["tipo"] == "G"),
+                           2.83)
+                ax.text(0.01, 0.98, f"potenza attiva con Vin = {vin:g} V", transform=ax.transAxes,
+                        ha="left", va="top", fontsize=8 * TESTO_K, color=ORO)
+                leg = ax.legend(loc="lower center", fontsize=8 * TESTO_K, frameon=False, ncol=4)
+                for t in leg.get_texts():
+                    t.set_color(ARGENTO)
+            self.canvas_pot.draw_idle()
 
 
     def _stile_grafico_el(self, ax):
@@ -4443,6 +4571,7 @@ class App(tk.Tk):
                         "inserisci i T/S o carica i file FRD dei driver", transform=ax.transAxes,
                         ha="center", va="center", color=ARGENTO_SC, fontsize=10 * TESTO_K)
             self.canvas_el.draw_idle()
+            self.after_idle(self._disegna_potenza)
 
     def _disegna_tendina(self, nome):
         td = self._tendine[nome]
@@ -4908,11 +5037,32 @@ class App(tk.Tk):
         """Se nel CROSSOVER ci sono un generatore e almeno un driver, le curve diventano
         quelle filtrate: SPL del driver × (tensione ai suoi capi / 2,83 V).
         Restituisce (curve, scritta per il grafico, True se filtrate)."""
+        sim = self._xo_simula()
+        if sim is None:
+            return finali, "senza crossover (metti generatore e driver nel CROSSOVER)", False
+        risultati, errori, _imp, _p = sim
+        note = self._xo_note_cassa
+        if errori:
+            return finali, "crossover non calcolato: " + "; ".join(errori[:3]), False
+        curve = {}
+        for _k, nome, V in risultati:
+            if nome not in finali:
+                return finali, f"crossover non calcolato: {nome} senza risposta (T/S o FRD)", False
+            chiave = nome
+            while chiave in curve:                       # due driver uguali nel circuito
+                chiave += " "
+            curve[chiave] = finali[nome] * V / 2.83
+        return curve, "con crossover" + (f" · ZMA in cassa: {', '.join(note)}" if note else ""), True
+
+    def _xo_simula(self):
+        """Risolve il CROSSOVER: (risultati, errori, impedenze, potenza in ingresso)
+        oppure None se mancano generatore o driver."""
         circ = getattr(self, "circuito", {"comp": [], "fili": []})
         comp = circ["comp"]
+        self._xo_note_cassa = []
         if not any(c["tipo"] == "G" for c in comp) or not any(c["tipo"] == "S" for c in comp):
-            return finali, "senza crossover (metti generatore e driver nel CROSSOVER)", False
-        impedenze, note = {}, []
+            return None
+        impedenze, note = {}, self._xo_note_cassa
         for nome in self.XO_DRIVER:
             ts = self._ts_driver(nome)
             Z = impedenza_driver(self.ve.get(f"{nome}_ZMA_dati"), ts)
@@ -4927,18 +5077,9 @@ class App(tk.Tk):
                     Z = Zc
                     note.append(nome)
             impedenze[nome] = Z
+        simula_crossover.potenza_in = None
         risultati, errori = simula_crossover(comp, circ["fili"], impedenze)
-        if errori:
-            return finali, "crossover non calcolato: " + "; ".join(errori[:3]), False
-        curve = {}
-        for _k, nome, V in risultati:
-            if nome not in finali:
-                return finali, f"crossover non calcolato: {nome} senza risposta (T/S o FRD)", False
-            chiave = nome
-            while chiave in curve:                       # due driver uguali nel circuito
-                chiave += " "
-            curve[chiave] = finali[nome] * V / 2.83
-        return curve, "con crossover" + (f" · ZMA in cassa: {', '.join(note)}" if note else ""), True
+        return risultati, errori, impedenze, simula_crossover.potenza_in
 
     XO_PARTENZA = {"L": 1.0, "C": 10.0, "R": 1.0, "G": 2.83}
 
@@ -5025,7 +5166,7 @@ class App(tk.Tk):
                 self._etichetta(self._xo_lista, "nessun componente nel CROSSOVER", font=self.f_mono_p,
                                 fg=ARGENTO_SC).grid(row=0, column=0, sticky="w")
                 return
-            per_colonna, riga, col = 6, 0, 0
+            per_colonna, riga, col = 3, 0, 0           # poche righe: si allarga a destra (slide)
             for c in voci:
                 alte = 2 if c["tipo"] == "L" else 1            # le induttanze hanno la riga DCR
                 if riga + alte > per_colonna:
@@ -5095,8 +5236,11 @@ class App(tk.Tk):
             return
         x0 = c.winfo_x()
         y0 = c.winfo_y() + c.winfo_height() + px(4)
-        fondo = self._cornice_componenti.winfo_y() - px(4)          # fino al riquadro COMPONENTI
+        fondo = self._cornice_potenza.winfo_y() - px(4)             # fino ad ANALISI POTENZA
         w, h = c.winfo_width(), fondo - y0
+        # un po' più piccolo dello spazio libero, centrato
+        dx, dy = int(w * 0.05), int(h * 0.04)
+        x0, y0, w, h = x0 + dx, y0 + dy, w - 2 * dx, h - 2 * dy
         if w < 20 or h < 20:
             lab.place_forget()
             return
