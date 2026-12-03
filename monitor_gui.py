@@ -236,8 +236,8 @@ DEFAULT = {
     "triangoli": 0.0,                       # cateto dei rinforzi angolari triangolari (mm), 0 = niente
     "bracci": 40.0,
     "guida_h": 2.0,                         # guide d'incollaggio: altezza della guida maschio (mm)
-    "guida_w": 5.0,                         # larghezza della traccia (mm)
-    "guida_d": 6.0,                         # distanza della guida dal bordo esterno (mm)
+    "guida_w": 3.0,                         # larghezza della traccia (mm)
+    "guida_d": 2.5,                         # distanza della guida dal bordo esterno (mm)
     "gioco": 0.2,                           # gioco per lato tra maschio e femmina (mm)                         # lunghezza di ogni braccio dall'angolo lungo lo spigolo (mm), 0 = tutto lo spigolo
     "E": 2.0, "rho": 1270.0, "nu": 0.38,    # proprietà del materiale (GPa, kg/m³, -)
     "porta_d": 0.0, "porta_l": 100.0,       # porta reflex: diametro e lunghezza (mm), 0 = cassa chiusa
@@ -2317,7 +2317,8 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
     for corpo, stile in evidenziati.items():
         maschera = np.array([cc == corpo for cc in corpi], dtype=bool).reshape(-1)
         if maschera.any():
-            colori[maschera] = [0.98, 0.86, 0.50] if stile == "hover" else [0.83, 0.66, 0.20]
+            colori[maschera] = {"hover": [0.98, 0.86, 0.50], "giallo": [1.0, 0.86, 0.05]}.get(
+                stile, [0.83, 0.66, 0.20])
     luce = np.array([-0.35, -0.75, 0.55])
     luce /= np.linalg.norm(luce)
     colori = (0.55 + 0.45 * np.abs(normali @ luce))[:, None] * colori
@@ -3975,13 +3976,15 @@ class App(tk.Tk):
             sfondo_filigrana(self, self)            # gli altri contenitori la mettono in _frame
 
     def _mostra_guide(self, visibile):
-        """Box GUIDE accanto ai rinforzi; si nasconde quando c'è il menu del pannello."""
-        if visibile:
-            self._blocco_centro.columnconfigure(1, weight=1, uniform="metà")
-            self._riquadro_guide.grid()
+        """Box GUIDE: solo in STAMPA 3D, nel riquadro CAD a destra dell'anteprima
+        (così non ruba mai spazio ai RINFORZI)."""
+        if visibile and self.modo_stampa.get():
+            # in alto a destra, subito a sinistra del cubo delle viste
+            self._riquadro_guide.place(relx=1.0, y=px(10), x=px(-10) - self.cubo.winfo_reqwidth() - px(16),
+                                       anchor="ne")
+            tk.Misc.lift(self._riquadro_guide)
         else:
-            self._riquadro_guide.grid_remove()
-            self._blocco_centro.columnconfigure(1, weight=0, uniform="")
+            self._riquadro_guide.place_forget()
 
     # ================================================== scheda ELETTRICA
     def _costruisci_elettrica(self, pagina):
@@ -5843,8 +5846,9 @@ class App(tk.Tk):
         self.testo_stampa.configure(fg=ORO_CHIARO, bg=T("#151109"))
         self.scelta_export.place(relx=1.0, rely=1.0, x=px(-10), y=px(-56), anchor="se")
         self.ax3d.set_position([0.0, 0.0, 0.36, 1.0])      # la cassa piccola a sinistra
-        if self.ax_stampa is None:
-            self.ax_stampa = self.fig3d.add_axes([0.37, 0.06, 0.6, 0.88], projection="3d")
+        if self.ax_stampa is None:                          # a destra resta il posto per GUIDE
+            self.ax_stampa = self.fig3d.add_axes([0.37, 0.06, 0.37, 0.88], projection="3d")
+        self._mostra_guide(True)
         self._ridisegna_3d()
 
     def _esci_stampa(self):
@@ -5852,6 +5856,7 @@ class App(tk.Tk):
         self.pannello_stampa = None
         self.testo_stampa.configure(fg=ORO, bg=NERO)
         self.scelta_export.place_forget()
+        self._mostra_guide(False)
         if self.ax_stampa is not None:
             self.fig3d.delaxes(self.ax_stampa)
             self.ax_stampa = None
@@ -6045,7 +6050,6 @@ class App(tk.Tk):
         self._faccia_menu = faccia
         if not self.menu_pannello.winfo_ismapped():
             self.menu_pannello.pack(side="left", fill="y", padx=(10, 0), before=self._blocco_centro)
-            self._mostra_guide(False)        # le guide lasciano il posto al menu del pannello
         self._stato_menu_pannello()
 
     def _stato_menu_pannello(self):
@@ -6399,6 +6403,8 @@ class App(tk.Tk):
             evidenziati[self._sotto_cursore[0]] = "hover"
         if self.modo_stampa.get() and self.pannello_stampa:
             evidenziati[("pannello", self.pannello_stampa)] = "sel"
+        for faccia in getattr(self, "_guide_evidenziate", set()):    # voce Guide nei RINFORZI
+            evidenziati[("pannello", faccia)] = "giallo"
         geo = self._ultimo_disegno
         if self.driver_reali.get():
             ve = getattr(self, "ve", {})
@@ -6507,6 +6513,9 @@ class App(tk.Tk):
         self.testo_stampa.bind("<Enter>", lambda _e: self.testo_stampa.configure(fg=ORO_MEDIO))
         self.testo_stampa.bind("<Leave>", lambda _e: self.testo_stampa.configure(
             fg=ORO_CHIARO if self.modo_stampa.get() else ORO))
+        # GUIDE d'incollaggio: compare solo in STAMPA 3D, a destra dell'anteprima del pezzo
+        self._riquadro_guide = tk.Frame(interno, bg=NERO)
+        self._pannello_guide(self._riquadro_guide)
         self.scelta_export = self._frame(interno)          # solido unico / pannelli (solo in STAMPA 3D)
         for i, nome in enumerate(("Solido unico", "Pannelli")):
             Pulsante(self.scelta_export, nome, self.f_piccolo, 96, variabile=self.export_stl,
@@ -6526,16 +6535,11 @@ class App(tk.Tk):
         centro = self._frame(sotto)                       # tra parametri e driver
         self._blocco_centro = centro                      # rinforzi + guide
         centro.pack(side="right", fill="both", expand=True, padx=(10, 14))
-        centro.columnconfigure(0, weight=1, uniform="metà")
-        centro.columnconfigure(1, weight=1, uniform="metà")
+        centro.columnconfigure(0, weight=1)
         centro.rowconfigure(0, weight=1)
-        rinf = self._frame(centro)                        # rinforzi: metà a sinistra
-        rinf.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        rinf = self._frame(centro)                        # rinforzi: sempre a tutta larghezza
+        rinf.grid(row=0, column=0, sticky="nsew")
         self._pannello_rinforzi(rinf)
-        gui = self._frame(centro)                         # guide d'incollaggio: metà a destra
-        gui.grid(row=0, column=1, sticky="nsew")
-        self._riquadro_guide = gui
-        self._pannello_guide(gui)
         # sotto-menu del pannello scelto con SELEZIONA (a sinistra dei rinforzi)
         self.menu_pannello = Cornice(sotto, raggio=12, margine=2)
         self.menu_pannello.configure(width=px(170))
@@ -6604,8 +6608,8 @@ class App(tk.Tk):
     def _pannello_guide(self, genitore):
         """Guide lunghe per incollare i pannelli stampati: maschio sui pannelli
         centrali, femmina (scanalatura) su sopra e sotto."""
-        cornice = Cornice(genitore, raggio=12, margine=2)
-        cornice.pack(fill="both", expand=True)
+        cornice = Cornice(genitore, raggio=12, margine=2, adatta=True)
+        cornice.pack()
         f = cornice.interno
         TitoloCerchi(f, "GUIDE", self.f_titolo, 15).grid(row=0, column=0, columnspan=3, sticky="w", pady=(2, 8))
         for r, (testo, chiave) in enumerate([("Altezza", "guida_h"), ("Larghezza", "guida_w"),
@@ -6661,6 +6665,18 @@ class App(tk.Tk):
         self._vuoto_rinforzi = tk.Label(f, text="Nessun rinforzo:\npremi +", bg=NERO, fg=GRIGIO_DIS,
                                         font=self.f_mono_p)
         self._ricostruisci_rinforzi()
+        # la voce Guide segue i parametri delle guide (ok / da sistemare)
+        self._stato_guide_lista = None
+
+        def ricontrolla(*_):
+            p, _err = self.leggi_parametri()
+            stato = problemi_guide(p) if "guida_h" in p else "x"
+            if stato != self._stato_guide_lista:
+                self._stato_guide_lista = stato
+                self.after_idle(self._ricostruisci_rinforzi)
+        for k in ("guida_h", "guida_w", "guida_d", "gioco", "spessore"):
+            if k in self.v:
+                self.v[k].trace_add("write", ricontrolla)
 
     def _aggiungi_rinforzo(self):
         dim = self._ultimo_disegno["dim"] if self._ultimo_disegno else np.array([200, 170, 350.0])
@@ -6682,15 +6698,73 @@ class App(tk.Tk):
         rv["_aperto"] = not rv["_aperto"]
         self.after_idle(self._ricostruisci_rinforzi)
 
+    NOMI_GUIDE = (("fronte", "Fronte", "maschio"), ("retro", "Retro", "maschio"),
+                  ("sx", "Fianco sinistro", "maschio"), ("dx", "Fianco destro", "maschio"),
+                  ("sopra", "Sopra", "femmina"), ("sotto", "Sotto", "femmina"))
+
+    def _voce_guide(self):
+        """Prima voce dei RINFORZI: i pannelli che hanno le guide d'incollaggio.
+        Clic su un pannello = evidenziato in giallo nella vista 3D; riclic = spento."""
+        if not hasattr(self, "_guide_evidenziate"):
+            self._guide_evidenziate, self._guide_aperto = set(), False
+        piccolo = self.f_piccolo
+        blocco = self._frame(self.lista_rinforzi)
+        blocco.pack(fill="x", pady=(0, 8))
+        testa = self._frame(blocco)
+        testa.pack(fill="x")
+        Pulsante(testa, "−" if self._guide_aperto else "+", piccolo, 24,
+                 comando=self._apri_chiudi_guide).pack(side="left")
+        tk.Label(testa, text="Guide", bg=NERO, fg=ORO_CHIARO, font=self.f_etichetta,
+                 anchor="w").pack(side="left", padx=(6, 0))
+        p, _err = self.leggi_parametri()
+        problema = problemi_guide(p) if "guida_h" in p else "parametri delle guide non validi"
+        tk.Label(testa, text="(da sistemare)" if problema else f"{len(self.NOMI_GUIDE)} pannelli",
+                 bg=NERO, fg="#e8803a" if problema else ARGENTO_SC, font=self.f_mono_p).pack(
+            side="left", padx=(8, 0))
+        if not self._guide_aperto:
+            return
+        corpo = self._frame(blocco)
+        corpo.pack(fill="x", padx=(px(30), 0), pady=(4, 0))
+        if problema:
+            tk.Label(corpo, text=problema, bg=NERO, fg="#e8803a", font=self.f_mono_p, justify="left",
+                     wraplength=px(260)).pack(anchor="w")
+            return
+        for faccia, nome, tipo in self.NOMI_GUIDE:
+            acceso = faccia in self._guide_evidenziate
+            riga = tk.Label(corpo, text=f"{'●' if acceso else '○'}  {nome}  ·  guida {tipo}", anchor="w",
+                            bg=T("#3a3108") if acceso else NERO, fg="#ffd919" if acceso else ARGENTO,
+                            font=self.f_mono_p, cursor="hand2", padx=4)
+            riga.pack(fill="x", pady=1)
+            riga.bind("<Button-1>", lambda _e, f=faccia: self._evidenzia_guida(f))
+            if not acceso:
+                riga.bind("<Enter>", lambda e: e.widget.configure(fg=ORO_CHIARO))
+                riga.bind("<Leave>", lambda e: e.widget.configure(fg=ARGENTO))
+
+    def _apri_chiudi_guide(self):
+        self._guide_aperto = not self._guide_aperto
+        if not self._guide_aperto and self._guide_evidenziate:      # chiudendo si spegne il giallo
+            self._guide_evidenziate.clear()
+            self._ridisegna_3d()
+        self.after_idle(self._ricostruisci_rinforzi)
+
+    def _evidenzia_guida(self, faccia):
+        if faccia in self._guide_evidenziate:
+            self._guide_evidenziate.discard(faccia)
+        else:
+            self._guide_evidenziate.add(faccia)
+        self.after_idle(self._ricostruisci_rinforzi)
+        self._ridisegna_3d()
+
     def _ricostruisci_rinforzi(self):
         for w in self.lista_rinforzi.winfo_children():
             w.destroy()
         self.after_idle(lambda: self._tela_rinforzi.yview_moveto(0))     # intestazione sempre in vista
         self._campi_rinforzi = []
+        self._vuoto_rinforzi.place_forget()
+        self._voce_guide()
         if not self.rinforzi:
-            self._vuoto_rinforzi.place(relx=0.5, rely=0.5, anchor="center")
-        else:
-            self._vuoto_rinforzi.place_forget()
+            tk.Label(self.lista_rinforzi, text="Nessun rinforzo: premi +", bg=NERO, fg=GRIGIO_DIS,
+                     font=self.f_mono_p).pack(pady=(px(14), 0))
         piccolo = self.f_piccolo
         # colonna "sopprimere": il rinforzo resta nell'elenco ma non entra nel
         # calcolo, nel volume e nel disegno (come sopprimere una feature nel CAD)
