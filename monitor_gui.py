@@ -2499,7 +2499,7 @@ def pezzi_stampa(dim, t, gd, gw, gh, gioco):
     return pezzi
 
 
-def disegna_pezzo(ax, geo, faccia, pezzi, cam, colore_base):
+def disegna_pezzo(ax, geo, faccia, pezzi, cam, colore_base, limiti=None):
     """Il pannello scelto in STAMPA 3D: corpo, guide maschio in oro, fondo della
     scanalatura femmina in rosso scuro, fori dei driver."""
     ax.clear()
@@ -2547,10 +2547,17 @@ def disegna_pezzo(ax, geo, faccia, pezzi, cam, colore_base):
         ax.add_collection3d(buco)
     V = np.vstack(tutti)
     lo, hi = V.min(axis=0), V.max(axis=0)
-    ax.set_xlim(lo[0], hi[0])
-    ax.set_ylim(lo[1], hi[1])
-    ax.set_zlim(lo[2], hi[2])
-    ax.set_box_aspect(np.maximum(hi - lo, 1e-3), zoom=1.25)    # proporzioni vere, pannello grande
+    # cubo con lo stesso lato su tutti gli assi: il pezzo ruota senza deformarsi
+    # e senza uscire dal riquadro; limiti = zoom/spostamento scelti con la rotella
+    if limiti is None:
+        c, L = (lo + hi) / 2, (hi - lo).max() * 0.55
+        limiti = np.column_stack([c - L, c + L])
+    ax.set_xlim(*limiti[0])
+    ax.set_ylim(*limiti[1])
+    ax.set_zlim(*limiti[2])
+    ax.set_box_aspect((1, 1, 1), zoom=1.0)
+    for artista in ax.get_children():
+        artista.set_clip_on(False)
 
 
 def inviluppo_convesso(P):
@@ -5619,6 +5626,9 @@ class App(tk.Tk):
         """Rotella del mouse: zoom verso il punto sotto il cursore."""
         if self._ultimo_disegno is None:
             return
+        if self._sul_pezzo(evento):                    # sopra il pezzo di STAMPA 3D: zoom del pezzo
+            self._rotella_pezzo(evento)
+            return
         dim = self._ultimo_disegno["dim"]
         lim = np.array(self._limiti if self._limiti else [(0, L) for L in dim], dtype=float)
         punto = self._punto_sotto(evento.x, evento.y)
@@ -5848,6 +5858,8 @@ class App(tk.Tk):
         self.ax3d.set_position([0.0, 0.0, 0.36, 1.0])      # la cassa piccola a sinistra
         if self.ax_stampa is None:                          # a destra resta il posto per GUIDE
             self.ax_stampa = self.fig3d.add_axes([0.37, 0.06, 0.37, 0.88], projection="3d")
+            self.ax_stampa.disable_mouse_rotation()       # la rotazione del pezzo la gestiamo noi
+            self._vista_pezzo = None
         self._mostra_guide(True)
         self._ridisegna_3d()
 
@@ -5867,12 +5879,18 @@ class App(tk.Tk):
         """Parte destra della modalità STAMPA 3D."""
         ax = self.ax_stampa
         geo = self._ultimo_disegno
-        # il pannello sopra si guarda da sotto, così si vede la scanalatura
-        elev = -abs(self.ax3d.elev) if self.pannello_stampa == "sopra" else abs(self.ax3d.elev) \
-            if self.pannello_stampa == "sotto" else self.ax3d.elev
-        ax.view_init(elev=elev, azim=self.ax3d.azim)
+        # vista PROPRIA del pezzo (si ruota trascinando sul pezzo, si zooma con la
+        # rotella); alla prima apertura parte da quella della cassa, e il pannello
+        # sopra si guarda da sotto, così si vede la scanalatura
+        if getattr(self, "_vista_pezzo", None) is None or self._vista_pezzo[2] != self.pannello_stampa:
+            elev = -abs(self.ax3d.elev) if self.pannello_stampa == "sopra" else abs(self.ax3d.elev) \
+                if self.pannello_stampa == "sotto" else self.ax3d.elev
+            self._vista_pezzo = [elev, self.ax3d.azim, self.pannello_stampa]
+            self._lim_pezzo = None
+        elev, azim = self._vista_pezzo[0], self._vista_pezzo[1]
+        ax.view_init(elev=elev, azim=azim)
         ax.set_proj_type("ortho")
-        e, a = np.radians(elev), np.radians(self.ax3d.azim)
+        e, a = np.radians(elev), np.radians(azim)
         cam = np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
         if self.export_stl.get() == "Solido unico":
             ax.clear()
@@ -5902,10 +5920,50 @@ class App(tk.Tk):
         tinte = PALETTE.get(geo.get("colore", "Olografico"), PALETTE["Olografico"])
         base = matplotlib.colors.to_rgb(geo["colore_cassa"]) if geo.get("colore_cassa") else \
             tuple(np.array(tinte["esterno"]) * 0.75)
-        disegna_pezzo(ax, geo, self.pannello_stampa, pezzi[self.pannello_stampa], cam, base)
+        disegna_pezzo(ax, geo, self.pannello_stampa, pezzi[self.pannello_stampa], cam, base,
+                      getattr(self, "_lim_pezzo", None))
         tipo = "femmina (scanalatura)" if self.pannello_stampa in ("sopra", "sotto") else "maschio (guida)"
         ax.text2D(0.02, 0.98, f"{NOMI_FACCE[self.pannello_stampa]} · {tipo}", transform=ax.transAxes,
                   ha="left", va="top", color=ORO_CHIARO, fontsize=10)
+        ax.text2D(0.02, 0.01, "trascina = ruota · rotella = zoom · doppio clic = reset",
+                  transform=ax.transAxes, ha="left", va="bottom", color=ARGENTO_SC, fontsize=7.5)
+
+    def _ridisegna_pezzo(self):
+        self._attesa_pezzo = None
+        if self.modo_stampa.get() and self.ax_stampa is not None:
+            self._disegna_stampa()
+            self.canvas3d.draw_idle()
+
+    def _programma_pezzo(self):
+        if getattr(self, "_attesa_pezzo", None) is None:
+            self._attesa_pezzo = self.after(15, self._ridisegna_pezzo)
+
+    def _rotella_pezzo(self, evento):
+        """Zoom del pezzo verso il punto sotto il cursore (proiezione ortografica:
+        il punto sul piano di vista passante per il centro che cade sotto il mouse)."""
+        ax = self.ax_stampa
+        lim = np.array([ax.get_xlim(), ax.get_ylim(), ax.get_zlim()], dtype=float)
+        c = lim.mean(axis=1)
+        e, a = np.radians(self._vista_pezzo[0]), np.radians(self._vista_pezzo[1])
+        dx = np.array([-np.sin(a), np.cos(a), 0.0])                       # destra sullo schermo
+        dy = np.array([-np.sin(e) * np.cos(a), -np.sin(e) * np.sin(a), np.cos(e)])   # su
+        M = ax.get_proj()
+
+        def schermo(P):
+            x, y, _ = proj3d.proj_transform(P[0], P[1], P[2], M)
+            return np.array(ax.transData.transform((x, y)))
+        s0 = schermo(c)
+        A = np.column_stack([schermo(c + dx) - s0, schermo(c + dy) - s0])
+        try:
+            uv = np.linalg.solve(A, np.array([evento.x, evento.y]) - s0)
+            punto = c + uv[0] * dx + uv[1] * dy
+        except np.linalg.LinAlgError:
+            punto = c
+        fattore = 0.8 if evento.button == "up" else 1.25
+        nuovo = punto[:, None] + (lim - punto[:, None]) * fattore
+        if np.all(nuovo[:, 1] - nuovo[:, 0] > 1.0):
+            self._lim_pezzo = nuovo
+        self._ridisegna_pezzo()
 
     # ------------------------------------------- seleziona: sezione di un pannello
     PIANI = {"XY": 2, "YZ": 0, "ZX": 1}                 # piano -> asse perpendicolare
@@ -6348,11 +6406,26 @@ class App(tk.Tk):
                 migliore = (valore, corpo, nome)
         return (migliore[1], migliore[2]) if migliore else None
 
+    def _sul_pezzo(self, evento):
+        return (self.modo_stampa.get() and self.ax_stampa is not None and
+                evento.inaxes is self.ax_stampa and getattr(self, "_vista_pezzo", None) is not None)
+
     def _mouse_premuto(self, evento):
         self._pressione = (evento.x, evento.y)
         self._tasto_premuto = evento.button
+        self._drag_pezzo = None
+        if self._sul_pezzo(evento):
+            if evento.dblclick:                        # doppio clic: vista e zoom iniziali
+                self._vista_pezzo = None
+                self._ridisegna_pezzo()
+                return
+            self._drag_pezzo = (evento.x, evento.y, self._vista_pezzo[0], self._vista_pezzo[1])
 
     def _mouse_rilasciato(self, evento):
+        if getattr(self, "_drag_pezzo", None) is not None:
+            self._drag_pezzo = None
+            self._pressione = None
+            return
         clic = (self._pressione is not None and
                 np.hypot(evento.x - self._pressione[0], evento.y - self._pressione[1]) < 4)
         self._pressione = None
@@ -6375,6 +6448,12 @@ class App(tk.Tk):
             self._ridisegna_3d()                       # fine rotazione: riordina le facce
 
     def _mouse_mosso(self, evento):
+        if getattr(self, "_drag_pezzo", None) is not None and evento.button:   # ruota solo il pezzo
+            x0, y0, el0, az0 = self._drag_pezzo
+            self._vista_pezzo[0] = float(np.clip(el0 - (evento.y - y0) * 0.4, -90, 90))
+            self._vista_pezzo[1] = az0 - (evento.x - x0) * 0.4
+            self._programma_pezzo()
+            return
         if evento.button:                              # rotazione in corso
             self.cubo.disegna(self.ax3d.elev, self.ax3d.azim)
             return
