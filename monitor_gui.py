@@ -3956,9 +3956,10 @@ class App(tk.Tk):
         storto l'app funziona lo stesso, solo senza di lui."""
         try:
             self.robogioggio = Robogioggio(self)
-        except Exception:
-            logging.getLogger(__name__).exception("Robogioggio non avviato")
+        except Exception as errore:
+            rg_scrivi_errore("all'avvio")
             self.robogioggio = None
+            self.stato.set(f"Robogioggio non avviato: {type(errore).__name__}: {errore}")
 
     # ---------------------------------------------------- mattoncini grafici
     def _frame(self, genitore, **kw):
@@ -8106,6 +8107,20 @@ def _rg_formula(tex, pt):
     return Image.open(buf).convert("RGBA")
 
 
+def rg_scrivi_errore(quando):
+    """Scrive l'errore in Documenti\\StudioMonitor FDM\\robogioggio_errori.txt
+    (l'.exe è --windowed e non ha console)."""
+    import traceback
+    import datetime
+    try:
+        f = cartella_configurazioni().parent / "robogioggio_errori.txt"
+        with open(f, "a", encoding="utf-8") as out:
+            out.write(f"--- {datetime.datetime.now():%Y-%m-%d %H:%M:%S} {quando} ---\n")
+            out.write(traceback.format_exc() + "\n")
+    except OSError:
+        pass
+
+
 class Robogioggio:
     PASSO_MS = 33
 
@@ -8154,20 +8169,23 @@ class Robogioggio:
         if sys.platform == "darwin":
             self.tela.bind("<Button-2>", self._tasto_destro)
         app.bind_all("<Escape>", self._esc, add="+")
+        app.bind_all("<F1>", self.chiama, add="+")
         app.bind_all("<Button-1>", self._clic_altrove, add="+")
         self._passo()
 
     # ---------------------------------------------------------- finestre
     def _finestra(self):
         w = tk.Toplevel(self.app)
+        w.withdraw()
         w.overrideredirect(True)
-        w.transient(self.app)
         w.configure(bg=self.sfondo)
         if self.trasparente:
             try:
                 w.attributes("-transparentcolor", RG_CHIAVE)
             except tk.TclError:
                 pass
+        w.deiconify()
+        w.lift()
         return w
 
     def _limita(self):
@@ -8377,19 +8395,51 @@ class Robogioggio:
 
     def _passo(self):
         try:
-            self._aggiorna()
-            self.app.after(self.PASSO_MS, self._passo)
+            if not self.app.winfo_exists():
+                return
         except tk.TclError:
             return                                      # finestra chiusa
+        try:
+            self._aggiorna()
+        except tk.TclError:
+            return
+        except Exception:
+            if not getattr(self, "_errore_scritto", False):
+                self._errore_scritto = True
+                rg_scrivi_errore("durante l'animazione")
+        try:
+            self.app.after(self.PASSO_MS, self._passo)
+        except tk.TclError:
+            pass
+
+    def chiama(self, _e=None):
+        """F1: riporta Robogioggio in basso a destra, ben visibile, e apre la vignetta."""
+        self.ox = self.app.winfo_width() - self.W - px(40)
+        self.oy = self.app.winfo_height() - self.H - px(80)
+        self._limita()
+        self.base_y, self.modo = self.oy, "fermo"
+        scrivi_impostazioni(robogioggio=[round(self.ox), round(self.oy)])
+        self._posiziona()
+        self.win.deiconify()
+        self.win.lift()
+        self._apri_vignetta()
 
     def _aggiorna(self):
         app = self.app
-        if app.state() == "iconic":
-            self.win.withdraw()
+        if app.state() in ("iconic", "withdrawn"):
+            for w in (self.win, self.vignetta, self.riquadro):
+                if w is not None and w.state() != "withdrawn":
+                    w.withdraw()
             return
+        ora = self._ora()
         if self.win.state() == "withdrawn":
             self.win.deiconify()
-        ora = self._ora()
+            self._sollevato = 0.0
+        if ora - getattr(self, "_sollevato", 0.0) > 0.4 and app.focus_displayof() is not None:
+            self._sollevato = ora                        # l'app è in primo piano: lui sta sopra
+            for w in (self.win, self.vignetta, self.riquadro):
+                if w is not None:
+                    w.lift()
         radice = (app.winfo_rootx(), app.winfo_rooty(), app.winfo_width(), app.winfo_height())
         if radice != self._radice:                       # finestra principale spostata/ridimensionata
             self._radice = radice
