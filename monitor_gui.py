@@ -7139,22 +7139,60 @@ class App(tk.Tk):
                         avvisi.append(f"flange {na} e {nb} sovrapposte")
         return drivers, err, avvisi
 
+    def _menu_materiale(self):
+        """Tendina dei materiali, nello stile di quella dei driver del crossover."""
+        menu = tk.Menu(self, tearoff=0, bg=NERO_CAMPO, fg=ARGENTO, activebackground=ORO_SCURO,
+                       activeforeground=ORO_CHIARO, font=self.f_pulsante, bd=0)
+        for nome in MATERIALI:
+            menu.add_command(label=("● " if nome == self.materiale.get() else "   ") + nome,
+                             command=lambda n=nome: self.materiale.set(n))
+        w = self.p_materiale
+        menu.tk_popup(w.winfo_rootx(), w.winfo_rooty() + w.winfo_height())
+
+    def _riquadro_cassa_mecc(self, f):
+        """Copia del riquadro CASSA della scheda Elettrica (stesse variabili: cambiare
+        Qa, Ql o Qtc ob. qui li cambia anche là) più Ø e lunghezza della porta."""
+        TitoloCerchi(f, "CASSA", self.f_titolo, 15).grid(row=0, column=0, columnspan=6, sticky="w", pady=(0, 6))
+        voci = [(1, 0, "Qtc", ""), (2, 0, "fc", "Hz"), (3, 0, "Volume", "L"), (4, 0, "Fb", "Hz"),
+                (1, 3, "Qa", ""), (2, 3, "Ql", ""), (3, 3, "Qtc ob.", ""), (4, 3, "Vb ob.", "L")]
+        for r, c0, nome, unita in voci:
+            var = self.ve["cassa_" + nome]
+            self._etichetta(f, nome, font=self.f_mono_p).grid(row=r, column=c0, sticky="w", pady=2,
+                                                             padx=(14 if c0 else 0, 0))
+            if nome in ("Qa", "Ql", "Qtc ob."):
+                Campo(f, var, 5, self.f_numero).grid(row=r, column=c0 + 1, padx=(6, 3), pady=2)
+            else:
+                CellaValore(f, var, self.f_numero, 64).grid(row=r, column=c0 + 1, padx=(6, 3), pady=2)
+            self._etichetta(f, unita, font=self.f_mono_p).grid(row=r, column=c0 + 2, sticky="w")
+        self._etichetta(f, "Porta Ø / L", font=self.f_mono_p).grid(row=5, column=0, sticky="w", pady=(6, 2))
+        riga = self._frame(f)
+        riga.grid(row=5, column=1, columnspan=5, sticky="w", padx=(6, 0), pady=(6, 2))
+        self._entry(riga, "porta_d", 3).pack(side="left")
+        self._etichetta(riga, "/", font=self.f_mono_p).pack(side="left", padx=3)
+        self._entry(riga, "porta_l", 3).pack(side="left")
+        self._etichetta(riga, "mm   (Ø 0 = cassa chiusa)", font=self.f_mono_p, fg=ARGENTO_SC).pack(
+            side="left", padx=(4, 0))
+        self._etichetta(f, "woofer · Vb ob. = volume per il Qtc obiettivo", font=self.f_mono_p,
+                        fg=ARGENTO_SC).grid(row=6, column=0, columnspan=6, sticky="w", pady=(4, 0))
+
     def _colonna_destra(self, f):
         f.columnconfigure(0, weight=1)
 
         # Materiale, proprietà e Crossover nella stessa griglia: i riquadri stanno
         # subito dopo il titolo più lungo e restano allineati fra loro
         alto = self._frame(f)
-        alto.grid(row=0, column=0, rowspan=2, sticky="w")
-        self._etichetta(alto, "Materiale").grid(row=0, column=0, sticky="nw", pady=(8, 0))
-        griglia = self._frame(alto)
-        griglia.grid(row=0, column=1, sticky="w", padx=(10, 0))
-        for i, nome in enumerate(MATERIALI):
-            self._pulsante(griglia, nome, self.materiale, 104).grid(
-                row=i // 2, column=i % 2, padx=4, pady=3)
-        # mini tabella con le proprietà del materiale scelto (modificabili)
+        alto.grid(row=0, column=0, rowspan=2, sticky="ew")
+        alto.columnconfigure(3, weight=1)                 # la CASSA prende lo spazio che resta
+        # MATERIALE: un solo pulsante con la tendina (come i driver nel crossover),
+        # sulla stessa riga del titolo; accanto le proprietà modificabili
+        self._etichetta(alto, "Materiale").grid(row=0, column=0, sticky="w")
+        self.p_materiale = Pulsante(alto, f"{self.materiale.get()}  ▾", self.f_pulsante, 130,
+                                    comando=self._menu_materiale)
+        self.p_materiale.grid(row=0, column=1, sticky="w", padx=(10, 0))
+        self.materiale.trace_add("write", lambda *_: self.p_materiale.imposta_testo(
+            f"{self.materiale.get()}  ▾"))
         cornice = Cornice(alto, raggio=10, margine=2, adatta=True)
-        cornice.grid(row=0, column=2, sticky="nw", padx=(10, 0))
+        cornice.grid(row=0, column=2, sticky="w", padx=(8, 0))
         tabella = cornice.interno
         for r, (k, nome, unita) in enumerate([("E", "E", "GPa"), ("nu", "ν", "–"), ("rho", "ρ", "kg/m³")]):
             self._etichetta(tabella, nome).grid(row=r, column=0, sticky="w", padx=(0, 6))
@@ -7162,8 +7200,8 @@ class App(tk.Tk):
             self._etichetta(tabella, unita, font=self.f_mono_p).grid(row=r, column=2, sticky="w", padx=(4, 0))
 
         self._etichetta(alto, "Crossover").grid(row=2, column=0, sticky="nw", pady=(20, 0))
-        riga_xo = self._frame(alto)                   # crossover e porta/bordi affiancati
-        riga_xo.grid(row=2, column=1, columnspan=2, sticky="nw", padx=(14, 0), pady=(12, 0))
+        riga_xo = self._frame(alto)
+        riga_xo.grid(row=2, column=1, columnspan=2, sticky="nw", padx=(10, 0), pady=(12, 0))
         cornice = Cornice(riga_xo, raggio=12, margine=4, adatta=True)
         box = cornice.interno
         cornice.pack(side="left", anchor="n")
@@ -7171,17 +7209,16 @@ class App(tk.Tk):
             self._etichetta(box, nome).grid(row=r, column=0, sticky="w", padx=(0, 8))
             self._entry(box, k, 6).grid(row=r, column=1, pady=3)
             self._etichetta(box, "Hz").grid(row=r, column=2, padx=(6, 0))
-        # porta reflex e vincolo dei bordi dei pannelli
-        cornice = Cornice(riga_xo, raggio=12, margine=4, adatta=True)
-        box = cornice.interno
-        cornice.pack(side="left", anchor="n", padx=(10, 0))
-        self._etichetta(box, "Porta Ø / L", font=self.f_mono_p).grid(row=0, column=0, sticky="w")
-        riga = self._frame(box)
-        riga.grid(row=0, column=1, sticky="w", padx=(6, 0), pady=3)
-        self._entry(riga, "porta_d", 3).pack(side="left")
-        self._etichetta(riga, "/", font=self.f_mono_p).pack(side="left", padx=3)
-        self._entry(riga, "porta_l", 3).pack(side="left")
-        self._etichetta(riga, "mm", font=self.f_mono_p).pack(side="left", padx=(4, 0))
+
+        # CASSA (la stessa della scheda Elettrica: stessi valori, legati) + porta reflex,
+        # in tutto lo spazio libero a destra
+        cornice = Cornice(alto, raggio=12, margine=4)
+        cornice.grid(row=0, column=3, rowspan=3, sticky="nsew", padx=(12, 0))
+        self._riquadro_cassa_mecc(cornice.interno)
+        # i valori della CASSA seguono volume e porta anche senza aprire la scheda Elettrica
+        self.volume.trace_add("write", lambda *_: self._programma_elettrica())
+        for k in ("porta_d", "porta_l"):
+            self.v[k].trace_add("write", lambda *_: self._programma_elettrica())
 
         cornice = Cornice(f)
         interno = cornice.interno
