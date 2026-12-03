@@ -3949,6 +3949,16 @@ class App(tk.Tk):
         else:
             larg, alt = self.winfo_screenwidth(), self.winfo_screenheight()
             self.geometry(f"{larg}x{alt - px(60)}+0+0")
+        self.after(500, self._avvia_robogioggio)
+
+    def _avvia_robogioggio(self):
+        """L'assistente Robogioggio (vedi la sezione ROBOGIOGGIO): se qualcosa va
+        storto l'app funziona lo stesso, solo senza di lui."""
+        try:
+            self.robogioggio = Robogioggio(self)
+        except Exception:
+            logging.getLogger(__name__).exception("Robogioggio non avviato")
+            self.robogioggio = None
 
     # ---------------------------------------------------- mattoncini grafici
     def _frame(self, genitore, **kw):
@@ -7803,6 +7813,658 @@ class App(tk.Tk):
             self.canvasf.draw_idle()
 
     # PUNTO DI AGGANCIO 2: export STL (fase successiva, collegato al bottone "ESPORTA STL")
+
+
+# ----------------------------------------------------------------------------
+# ROBOGIOGGIO - assistente in pixel art (come quelli di Windows XP)
+#  - sta in una finestrella senza bordi sopra l'app (su Windows lo sfondo è
+#    trasparente) e segue la finestra principale quando la sposti
+#  - gli occhi e la testa seguono il cursore
+#  - si prende con il tasto sinistro e si lascia dove vuoi: quando lo lasci
+#    scende di qualche pixel e piega un po' le gambe; la posizione si ricorda
+#  - tasto destro su di lui: vignetta dorata "In cosa posso aiutarti?" con un
+#    menu a tendina degli argomenti (Meccanica / Elettrica); scelto un argomento
+#    compare un riquadro dorato con la spiegazione. ESC chiude tutto.
+# ----------------------------------------------------------------------------
+RG_CHIAVE = "#ff00fe"          # colore reso trasparente su Windows
+RG_SW, RG_SH, RG_HX, RG_HY = 60, 64, 30, 48     # sprite in pixel "grandi" e anca
+RG_C = dict(
+    cop=(196, 98, 40), copD=(128, 56, 24), copL=(238, 152, 84),
+    ste=(168, 174, 186), steD=(100, 106, 120), steL=(222, 226, 234),
+    yel=(244, 204, 44), blk=(34, 34, 42), blkL=(76, 76, 90), sole=(18, 18, 22),
+    sock=(30, 34, 52), eye=(52, 160, 255), eyeL=(160, 228, 255), wht=(255, 255, 255),
+    hnd=(84, 176, 154), hndD=(44, 112, 104), red=(210, 52, 52), out=(26, 20, 32))
+RG_ORO1, RG_ORO2, RG_ORO3 = (251, 224, 138), (233, 179, 52), (201, 138, 20)
+RG_BORDO, RG_INCHIOSTRO, RG_CREMA = "#3b2507", "#2b1a04", "#fff6d2"
+
+# Argomenti: titolo, cosa fa, cosa metterci, cosa cambia, formula (LaTeX, facoltativa)
+RG_ARGOMENTI = {
+    "Meccanica": [
+        ("Dimensioni",
+         "Larghezza X, profondità Y e altezza Z esterne della cassa.",
+         "Le misure esterne in mm, con margine attorno alle flange dei driver sul fronte.",
+         "Volume interno (quindi Qtc, fc, Fb), luce dei pannelli (pannello più grande = primo modo più basso) e modi dell'aria interna.",
+         r"$f_{aria}=\frac{c}{2}\sqrt{\left(\frac{n_x}{L_x}\right)^2+\left(\frac{n_y}{L_y}\right)^2+\left(\frac{n_z}{L_z}\right)^2}$"),
+        ("Spessore muri e guscio",
+         "Spessore h di ogni parete e spessore g dei perimetri pieni: in mezzo c'è l'infill (parete a sandwich).",
+         "h e g in mm; g ≈ numero di perimetri × larghezza di linea.",
+         "Rigidezza D e massa m'' delle pareti, quindi tutti i modi dei pannelli; un muro più spesso toglie anche volume.",
+         r"$D=\frac{E\,(h^3-h_c^3)+E_c\,h_c^3}{12\,(1-\nu^2)},\quad h_c=h-2g$"),
+        ("Infill",
+         "Riempie il nucleo della parete e decide quanto collabora alla flessione.",
+         "Grid o Gyroid con la % dello slicer; Celle con larghezza di linea (spessore costole) e passo della cella.",
+         "Modulo del nucleo: Grid ≈ Eφ/4, Gyroid ≈ Eφ², Celle = E·w/s. Più infill = modi più alti, ma più massa e tempo di stampa.",
+         r"$E_c^{grid}\approx\frac{E\,\varphi}{4}\qquad E_c^{gyroid}\approx E\,\varphi^2$"),
+        ("Raccordo bordi",
+         "Raggio degli spigoli esterni della cassa.",
+         "Un raggio in mm (pochi mm per l'estetica, 15–20 mm se vuoi ridurre la diffrazione).",
+         "Meno diffrazione sugli spigoli (la usa anche la scheda Elettrica), un po' di volume in meno; la cassa si arrotonda in vista 3D e nell'STL.",
+         None),
+        ("Rinforzi angoli",
+         "Triangoli pieni lungo gli spigoli interni che legano le pareti tra loro.",
+         "lato = cateto del triangolo (0 = niente); braccio = quanto si allunga dall'angolo lungo lo spigolo (0 = tutto lo spigolo).",
+         "I bordi dei pannelli diventano più vicini all'incastro, quindi modi più alti; poco volume in meno.",
+         None),
+        ("Guide",
+         "Guide d'incollaggio: maschio sui pannelli centrali, scanalatura femmina su sopra e sotto, per allineare i pezzi stampati.",
+         "Altezza e larghezza della guida, distanza dal bordo e gioco per lato (es. 0,2 mm).",
+         "Solo la stampa: pezzi in STAMPA 3D e STL. I modi non cambiano. La guida deve stare dentro il muro, se no compare un avviso.",
+         None),
+        ("Rinforzi",
+         "Pareti interne parallele a un piano (XY, YZ, ZX) che dividono i pannelli in campi più piccoli.",
+         "Piano, posizione, spessore/guscio, foro centrale (% della sezione interna) e infill. 'Sopprimere' lo esclude come una feature nel CAD.",
+         "Dove tocca un pannello crea un appoggio: luce più corta e modi più alti. Toglie volume. Se attraversa un driver va intagliato (avviso in basso).",
+         r"$f_{11}\propto\frac{h}{a^2}\sqrt{\frac{E}{\rho\,(1-\nu^2)}}$"),
+        ("Driver",
+         "Posizione e ingombro di ogni altoparlante sul pannello.",
+         "Centro x, y, z; Ø foro e Ø flangia dal datasheet; spessore flangia, massa e baricentro. Camera chiusa: Ø e spessore se il driver ha una camera sua (es. il medio).",
+         "Il foro indebolisce il pannello e la massa lo appesantisce: cambiano i modi del frontale. La camera chiusa toglie volume al woofer.",
+         None),
+        ("Materiale",
+         "Proprietà del materiale pieno usate per calcolare D e m''.",
+         "Scegli dal menu (PETG, PA6-CF, PC, Betulla) o scrivi E [GPa], ν e ρ [kg/m³] dal datasheet.",
+         "Tutti i modi scalano con √(E/ρ). La Betulla è un pannello pieno: l'infill si disattiva.",
+         r"$f\propto\sqrt{\frac{E}{\rho}}$"),
+        ("Crossover",
+         "Le due frequenze di taglio: 1 woofer–medio, 2 medio–tweeter.",
+         "I tagli del tuo filtro (ora 400 Hz e 3000 Hz).",
+         "Bande del grafico e avvisi: un modo vicino a un taglio viene segnalato, perché lì suonano due driver insieme.",
+         None),
+        ("Cassa",
+         "Come lavora il woofer nel volume netto: Qtc e fc se chiusa, Fb se reflex.",
+         "Porta Ø / L (Ø = 0 è cassa chiusa); Qa e Ql perdite; Qtc ob. il Q che vuoi (0,707).",
+         "Vb ob. è il volume che serve per il Qtc obiettivo: con meno volume il basso diventa più gonfio.",
+         r"$V_b=\frac{V_{as}}{(Q_{tc}/Q_{ts})^2-1}\qquad f_b=\frac{c}{2\pi}\sqrt{\frac{S_p}{V_b\,L_{eff}}}$"),
+        ("Bordi e metodo",
+         "Come sono vincolati i bordi dei pannelli e con che metodo si calcolano i modi.",
+         "Pareti reali (incastro elastico dato dalla parete accanto), Incastrati o Appoggiati; Rayleigh (veloce) o Differenze finite (fori, rinforzi, masse).",
+         "Appoggiati dà i modi più bassi, incastrati i più alti, pareti reali sta in mezzo (verificato con Ansys). Premi RICALCOLA.",
+         r"$k_\theta=\frac{4\,D_{adiacente}}{L}$"),
+        ("Modi naturali",
+         "Prime frequenze proprie dei pannelli, dell'aria interna e della porta.",
+         "Niente da scrivere: scegli quanti modi vedere (5, 10, 20); ESPORTA MODI li salva.",
+         "Controlli che nessun modo cada vicino ai tagli o nella banda del woofer; è la base del confronto con Ansys.",
+         None),
+        ("Stampa 3D ed export",
+         "Divide la cassa nei pannelli da stampare, con le guide, e prepara l'STL.",
+         "Solido unico o Pannelli; controlla gli avvisi sulle guide.",
+         "Il calcolo non cambia: cambia solo cosa esporti per lo slicer.",
+         None),
+    ],
+    "Elettrica": [
+        ("Risposta in frequenza",
+         "La risposta di ogni via e del totale, con il crossover applicato.",
+         "Le misure .frd dei driver; spunte Totale, Singoli e Solo FRD per scegliere cosa vedere.",
+         "È il controllo finale: buchi o gobbe ai tagli vogliono dire fase o livelli da sistemare.",
+         None),
+        ("Driver",
+         "I dati di ogni driver: risposta (.frd), impedenza (.zma), parametri T/S e STL per la vista.",
+         "I file Dayton o le tue misure in REW; T/S dal datasheet (Re, Le, Fs, Qes, Qms, Vas, Sd).",
+         "Ogni simulazione elettrica parte da qui: dati sbagliati = crossover sbagliato.",
+         r"$Q_{ts}=\frac{Q_{es}\,Q_{ms}}{Q_{es}+Q_{ms}}$"),
+        ("Crossover",
+         "Disegni il circuito del filtro collegando componenti e driver.",
+         "L, C e R dalla barra; R ruota il pezzo, doppio clic per il valore; collega ai morsetti dei driver.",
+         "Ogni modifica ricalcola la risposta e l'impedenza vista dall'amplificatore.",
+         r"$f_c=\frac{1}{2\pi\sqrt{L\,C}}$"),
+        ("Componenti filtri",
+         "Elenco dei componenti con valori e DCR delle induttanze.",
+         "Valori commerciali vicini a quelli simulati e la DCR delle bobine dal datasheet.",
+         "La DCR in serie al woofer ne abbassa il livello e alza il Qtc; i valori commerciali spostano un po' i tagli.",
+         None),
+        ("Perdite della cassa",
+         "Qa (assorbimento del materiale interno) e Ql (fughe d'aria) nel modello della cassa.",
+         "Qa ≈ 100 senza lana, 5–10 con molta lana; Ql ≈ 7 tipico; Qtc ob. il Q voluto.",
+         "Più perdite = Qtc più basso e risonanza più smorzata.",
+         r"$\frac{1}{Q_{tc}}=\frac{1}{k\,Q_{es}}+\frac{1}{k\,Q_{ms}}+\frac{1}{Q_a}$"),
+        ("Analisi potenza",
+         "Potenza attiva su ogni driver e totale erogata dall'amplificatore.",
+         "Spunte Totale, Singoli e per via.",
+         "Se un driver (soprattutto il tweeter) prende troppa potenza sotto il taglio, alza il taglio o la pendenza.",
+         r"$P=|V|^2\,\mathrm{Re}\!\left(\frac{1}{Z}\right)$"),
+    ],
+}
+
+
+def _rg_disegna(P):
+    """Disegna Robogioggio (Pillow) a bassa risoluzione e restituisce l'immagine RGBA
+    con il contorno scuro. P: pose (anca, braccia, piedi, occhi, sguardo...)."""
+    C = RG_C
+    L = Image.new("RGBA", (RG_SW, RG_SH), (0, 0, 0, 0))
+    d = ImageDraw.Draw(L)
+    hx, hy = P["hx"], P["hy"]
+    Y = lambda o: hy - o
+    X = lambda o: hx + o
+
+    def bez(p0, p1, p2, col, n=24):
+        for i in range(n + 1):
+            t = i / n
+            u = 1 - t
+            d.point((round(u * u * p0[0] + 2 * u * t * p1[0] + t * t * p2[0]),
+                     round(u * u * p0[1] + 2 * u * t * p1[1] + t * t * p2[1])), fill=col)
+
+    def dado(cx, cy, w, h, fase):
+        x0, x1, y0, y1 = cx - w // 2, cx + w // 2 - 1, cy - h // 2, cy + h // 2
+        d.rounded_rectangle([x0, y0, x1, y1], radius=2, fill=C["cop"])
+        d.line([(x0 + 2, y0), (x1 - 2, y0)], fill=C["copL"])
+        d.line([(x0 + 2, y1), (x1 - 2, y1)], fill=C["copD"])
+        for g in range(x0 + 1 + fase % 3, x1, 3):
+            d.line([(g, y0 + 1), (g, y1 - 1)], fill=C["copD"])
+        d.point((x0 + 2, y0 + 1), fill=C["copL"])
+        d.point((x0 + 3, y0 + 1), fill=C["copL"])
+
+    def occhio(x, y, stato, lx, ly):
+        d.ellipse([x - 3, y - 3, x + 3, y + 3], fill=C["sock"])
+        if stato in ("open", "wide"):
+            r = 2 if stato == "open" else 3
+            d.ellipse([x - r, y - r, x + r, y + r], fill=C["eye"])
+            d.rectangle([x - 1 + lx, y - 1 + ly, x + lx, y + ly], fill=C["eyeL"])
+            d.point((x - 1 + lx, y - 1 + ly), fill=C["wht"])
+        elif stato == "happy":
+            for a, b in ((-2, 1), (-1, 0), (0, -1), (1, 0), (2, 1)):
+                d.point((x + a, y + b), fill=C["eyeL"])
+        else:
+            d.line([(x - 2, y), (x + 2, y)], fill=C["eye"])
+
+    def mano(ex, ey, u):
+        d.rectangle([ex - 1, ey - 1, ex + 1, ey + 1], fill=C["hnd"])
+        d.point((ex, ey), fill=C["red"])
+        pu = (-u[1], u[0])
+        for k in (-1, 0, 1):
+            for s in (1, 2):
+                d.point((round(ex + u[0] * (1 + s) + pu[0] * k * 1.2), round(ey + u[1] * (1 + s) + pu[1] * k * 1.2)),
+                        fill=C["hndD"] if s == 2 else C["hnd"])
+
+    # gambe e scarponi
+    for s in (-1, 1):
+        anca = (X(2 * s), Y(-1))
+        fx, fy = P["piedi"][s]
+        bez(anca, ((anca[0] + fx) / 2 + s * P["arco"], (anca[1] + fy) / 2), (fx, fy), C["yel"])
+        x0, x1 = fx - 3 - (1 if s < 0 else 0), fx + 3 + (1 if s > 0 else 0)
+        d.rectangle([x0, fy, x1, fy + 3], fill=C["blk"])
+        d.line([(x0 + 1, fy), (x1 - 1, fy)], fill=C["blkL"])
+        d.line([(x0, fy + 3), (x1, fy + 3)], fill=C["sole"])
+    # vite (corpo)
+    for yy in range(Y(25), Y(-2) + 1):
+        d.line([(X(-3), yy), (X(2), yy)], fill=C["steD"] if yy % 2 else C["ste"])
+        d.point((X(-2), yy), fill=C["steL"])
+    d.line([(X(-2), Y(-3)), (X(1), Y(-3))], fill=C["steD"])
+    dado(X(0), Y(6), 18, 7, 0)
+    dado(X(0), Y(16), 18, 7, 1)
+    # collo (dado esagonale)
+    d.rectangle([X(-5), Y(27), X(4), Y(22)], fill=C["ste"])
+    for xx, col in ((X(-5), "steL"), (X(4), "steD"), (X(-2), "steL"), (X(1), "steD")):
+        d.line([(xx, Y(27)), (xx, Y(22))], fill=C[col])
+    # testa (bobina di rame) con gli occhi
+    hcx, hcy = X(0) + P["testa"], Y(33)
+    d.rectangle([hcx - 2, hcy - 7, hcx + 1, hcy - 6], fill=C["ste"])
+    d.point((hcx - 2, hcy - 7), fill=C["steL"])
+    d.rounded_rectangle([hcx - 9, hcy - 5, hcx + 8, hcy + 5], radius=3, fill=C["cop"])
+    for g in range(hcx - 8, hcx + 8, 2):
+        d.line([(g, hcy - 4), (g, hcy + 4)], fill=C["copD"])
+    d.line([(hcx - 6, hcy - 5), (hcx + 5, hcy - 5)], fill=C["copL"])
+    d.line([(hcx - 6, hcy + 5), (hcx + 5, hcy + 5)], fill=C["copD"])
+    lx, ly = P["sguardo"]
+    occhio(hcx - 4, hcy, P["occhi"], lx, ly)
+    occhio(hcx + 4, hcy, P["occhi"], lx, ly)
+    # braccia (fili) con le mani
+    for s in (-1, 1):
+        a = np.radians(P["braccia"][s])
+        sp = (X(9 * s), Y(17))
+        u = (s * np.sin(a), np.cos(a))
+        e = (sp[0] + u[0] * 11, sp[1] + u[1] * 11)
+        bez(sp, ((sp[0] + e[0]) / 2 + s * 1.5, (sp[1] + e[1]) / 2 + 2), e, C["yel"])
+        mano(round(e[0]), round(e[1]), u)
+    # contorno scuro di 1 pixel
+    A = np.array(L)
+    m = A[..., 3] > 0
+    dil = m.copy()
+    dil[1:] |= m[:-1]
+    dil[:-1] |= m[1:]
+    dil[:, 1:] |= m[:, :-1]
+    dil[:, :-1] |= m[:, 1:]
+    A[dil & ~m] = (*C["out"], 255)
+    return Image.fromarray(A)
+
+
+def _rg_sfondo_dorato(w, h, coda, coda_x, sotto, sfondo):
+    """Riquadro dorato w×h con la codina (alta 'coda') verso il robot, in pixel netti
+    (senza sfumature sul bordo, così su Windows la trasparenza resta pulita)."""
+    H = h + coda
+    y0 = coda if sotto else 0
+    M = Image.new("L", (w, H), 0)
+    dm = ImageDraw.Draw(M)
+    dm.rounded_rectangle([0, y0, w - 1, y0 + h - 1], radius=px(6), fill=255)
+    b = px(11)
+    cx = min(max(coda_x, b + px(8)), w - b - px(8))
+    if sotto:
+        dm.polygon([(cx - b, y0 + 2), (cx + b, y0 + 2), (coda_x, 0)], fill=255)
+    else:
+        dm.polygon([(cx - b, h - 3), (cx + b, h - 3), (coda_x, H - 1)], fill=255)
+    m = np.array(M) > 0
+
+    def erodi(k):
+        e = m.copy()
+        for _ in range(k):
+            n = e.copy()
+            n[1:] &= e[:-1]
+            n[:-1] &= e[1:]
+            n[:, 1:] &= e[:, :-1]
+            n[:, :-1] &= e[:, 1:]
+            e = n
+        return e
+    spessore = max(2, px(3))
+    dentro = erodi(spessore)
+    luce = dentro & ~erodi(spessore + max(1, px(2)))
+    t = np.linspace(0, 1, H)[:, None]
+    oro = np.zeros((H, w, 3))
+    for i in range(3):
+        alto, medio, basso = RG_ORO1[i], RG_ORO2[i], RG_ORO3[i]
+        oro[..., i] = np.where(t < 0.7, alto + (medio - alto) * t / 0.7, medio + (basso - medio) * (t - 0.7) / 0.3)
+    fondo = tuple(int(sfondo[k:k + 2], 16) for k in (1, 3, 5))
+    out = np.empty((H, w, 3), np.uint8)
+    out[:] = fondo
+    out[m] = (59, 37, 7)
+    out[dentro] = oro[dentro].astype(np.uint8)
+    out[luce] = (np.array(oro[luce]) * 0.45 + 255 * 0.55).astype(np.uint8)
+    return Image.fromarray(out)
+
+
+def _rg_formula(tex, pt):
+    """Formula LaTeX (mathtext di matplotlib, font Computer Modern) come immagine RGBA."""
+    import io
+    from matplotlib.mathtext import math_to_image
+    from matplotlib.font_manager import FontProperties
+    buf = io.BytesIO()
+    try:
+        prop = FontProperties(size=pt, math_fontfamily="cm")
+        math_to_image(tex, buf, prop=prop, dpi=int(96 * SCALA), format="png", color=RG_INCHIOSTRO)
+    except TypeError:                          # matplotlib vecchio: senza colore e font
+        buf = io.BytesIO()
+        math_to_image(tex, buf, prop=FontProperties(size=pt), dpi=int(96 * SCALA), format="png")
+    buf.seek(0)
+    return Image.open(buf).convert("RGBA")
+
+
+class Robogioggio:
+    PASSO_MS = 33
+
+    def __init__(self, app):
+        self.app = app
+        self.sc = max(2, int(round(2 * SCALA)))          # lato di un pixel "grande"
+        self.W, self.H = RG_SW * self.sc, RG_SH * self.sc
+        self.trasparente = sys.platform == "win32"
+        self.sfondo = RG_CHIAVE if self.trasparente else NERO
+        self.discesa = 4 * self.sc                       # di quanto scende quando lo lasci
+
+        self.win = self._finestra()
+        self.tela = tk.Canvas(self.win, width=self.W, height=self.H, bg=self.sfondo,
+                              highlightthickness=0, bd=0, cursor="hand2")
+        self.tela.pack()
+        self._img = None
+        self._id_img = self.tela.create_image(0, 0, anchor="nw")
+        self._alfa = np.zeros((RG_SH, RG_SW), bool)
+        self._ultima_posa = None
+
+        # stato: posizione relativa all'angolo della finestra principale
+        self.modo = "fermo"            # fermo | preso | scende | atterra
+        self.vy = self.vx = 0.0
+        self.oscilla = self.oscilla_v = 0.0
+        self.piega = self.piega_v = 0.0
+        self.presa = None
+        self.prossimo_battito, self.fine_battito, self.felice_fino = 0.0, 0.0, 0.0
+        salvata = leggi_impostazioni().get("robogioggio")
+        app.update_idletasks()
+        if salvata and len(salvata) == 2:
+            self.ox, self.oy = float(salvata[0]), float(salvata[1])
+        else:
+            self.ox = app.winfo_width() - self.W - px(40)
+            self.oy = app.winfo_height() - self.H - px(80)
+        self._limita()
+        self.base_y = self.oy
+        self._radice = None
+
+        self.vignetta = self.riquadro = None
+        self.menu = None
+
+        self.tela.bind("<ButtonPress-1>", self._premi)
+        self.tela.bind("<B1-Motion>", self._trascina)
+        self.tela.bind("<ButtonRelease-1>", self._rilascia)
+        self.tela.bind("<Button-3>", self._tasto_destro)
+        if sys.platform == "darwin":
+            self.tela.bind("<Button-2>", self._tasto_destro)
+        app.bind_all("<Escape>", self._esc, add="+")
+        app.bind_all("<Button-1>", self._clic_altrove, add="+")
+        self._passo()
+
+    # ---------------------------------------------------------- finestre
+    def _finestra(self):
+        w = tk.Toplevel(self.app)
+        w.overrideredirect(True)
+        w.transient(self.app)
+        w.configure(bg=self.sfondo)
+        if self.trasparente:
+            try:
+                w.attributes("-transparentcolor", RG_CHIAVE)
+            except tk.TclError:
+                pass
+        return w
+
+    def _limita(self):
+        """Tiene il robot dentro la finestra principale."""
+        aw, ah = max(self.app.winfo_width(), self.W), max(self.app.winfo_height(), self.H)
+        self.ox = min(max(self.ox, -self.sc * 10), aw - self.W + self.sc * 10)
+        self.oy = min(max(self.oy, -self.sc * 6), ah - self.H + self.sc * 2)
+
+    def _posiziona(self):
+        rx, ry = self.app.winfo_rootx(), self.app.winfo_rooty()
+        self.win.geometry(f"+{int(rx + self.ox)}+{int(ry + self.oy)}")
+
+    def _testa_schermo(self):
+        """Punto della testa (coordinate schermo) e bordi del robot."""
+        rx, ry = self.app.winfo_rootx(), self.app.winfo_rooty()
+        x = rx + self.ox + RG_HX * self.sc
+        return x, ry + self.oy + (RG_HY - 41) * self.sc, ry + self.oy + (RG_HY + 13) * self.sc
+
+    # ---------------------------------------------------------- mouse
+    def _colpito(self, e):
+        x, y = e.x // self.sc, e.y // self.sc
+        y0, y1, x0, x1 = max(0, y - 2), min(RG_SH, y + 3), max(0, x - 2), min(RG_SW, x + 3)
+        return bool(self._alfa[y0:y1, x0:x1].any())
+
+    def _premi(self, e):
+        if not self._colpito(e):
+            return
+        self._chiudi_vignetta()
+        self.oy -= self.discesa                       # lo sollevi un poco
+        self.presa = (e.x_root - self.ox, e.y_root - self.oy)
+        self.modo, self.vx, self.vy = "preso", 0.0, 0.0
+        self.tela.configure(cursor="fleur")
+
+    def _trascina(self, e):
+        if not self.presa:
+            return
+        nx, ny = e.x_root - self.presa[0], e.y_root - self.presa[1]
+        vecchio = (self.ox, self.oy)
+        self.ox, self.oy = nx, ny
+        self._limita()
+        self.vx = self.vx * 0.5 + (self.ox - vecchio[0]) * 0.5
+        self._posiziona()
+
+    def _rilascia(self, _e):
+        if not self.presa:
+            return
+        self.presa = None
+        self.tela.configure(cursor="hand2")
+        self.base_y = self.oy + self.discesa          # resta lì: scende solo di qualche pixel
+        self.modo, self.vy = "scende", 0.0
+        scrivi_impostazioni(robogioggio=[round(self.ox), round(self.base_y)])
+
+    def _tasto_destro(self, e):
+        if self._colpito(e) and not self.presa:
+            self._apri_vignetta()
+
+    def _esc(self, _e=None):
+        self._chiudi_vignetta()
+        self._chiudi_riquadro()
+
+    def _clic_altrove(self, e):
+        if self.vignetta is None:
+            return
+        try:
+            if e.widget.winfo_toplevel() is self.vignetta:
+                return
+        except (AttributeError, KeyError, tk.TclError):
+            pass
+        self._chiudi_vignetta()
+
+    # ---------------------------------------------------------- vignetta e menu
+    def _font(self):
+        ft = primo_font_disponibile(self.app, FONT_TITOLI)
+        fs = primo_font_disponibile(self.app, FONT_SANS)
+        return ft, fs
+
+    def _metti_vicino(self, win, w, h_tot, coda):
+        """Sopra la testa del robot se c'è spazio, altrimenti sotto i piedi.
+        Restituisce (x, y, sotto, coda_x)."""
+        x_testa, y_testa, y_piedi = self._testa_schermo()
+        rx, ry = self.app.winfo_rootx(), self.app.winfo_rooty()
+        aw, ah = self.app.winfo_width(), self.app.winfo_height()
+        x = int(min(max(x_testa - w + px(46), rx + px(6)), rx + aw - w - px(6)))
+        sotto = y_testa - h_tot - px(4) < ry
+        y = int(y_piedi + px(4)) if sotto else int(y_testa - h_tot - px(4))
+        return x, y, sotto, int(x_testa - x)
+
+    def _apri_vignetta(self):
+        self._chiudi_vignetta()
+        self._chiudi_riquadro()
+        ft, fs = self._font()
+        w, h, coda = px(250), px(92), px(16)
+        v = self._finestra()
+        self.vignetta = v
+        x, y, sotto, cx = self._metti_vicino(v, w, h + coda, coda)
+        t = tk.Canvas(v, width=w, height=h + coda, bg=self.sfondo, highlightthickness=0, bd=0)
+        t.pack()
+        v._img = ImageTk.PhotoImage(_rg_sfondo_dorato(w, h, coda, cx, sotto, self.sfondo))
+        t.create_image(0, 0, image=v._img, anchor="nw")
+        y0 = coda if sotto else 0
+        t.create_text(px(16), y0 + px(16), text="In cosa posso aiutarti?", anchor="nw",
+                      fill=RG_INCHIOSTRO, font=(ft, 11, "bold"))
+        bx0, by0, bx1, by1 = px(14), y0 + px(46), w - px(14), y0 + px(76)
+        t.create_rectangle(bx0, by0, bx1, by1, fill=RG_CREMA, outline=RG_BORDO, width=2, tags="tendina")
+        t.create_text(bx0 + px(10), (by0 + by1) / 2, text="Scegli un argomento", anchor="w",
+                      fill=RG_INCHIOSTRO, font=(fs, 10), tags="tendina")
+        t.create_text(bx1 - px(10), (by0 + by1) / 2, text="▾", anchor="e",
+                      fill=RG_INCHIOSTRO, font=(fs, 11, "bold"), tags="tendina")
+        t.tag_bind("tendina", "<Button-1>", lambda _e: self._apri_menu(t, bx0, by1))
+        t.configure(cursor="hand2")
+        v.geometry(f"{w}x{h + coda}+{x}+{y}")
+        self.felice_fino = self._ora() + 0.7
+
+    def _apri_menu(self, tela, x, y):
+        ft, fs = self._font()
+        m = tk.Menu(self.app, tearoff=0, bg="#e9b334", fg=RG_INCHIOSTRO, activebackground="#c98a14",
+                    activeforeground=RG_CREMA, disabledforeground="#6a4606", font=(fs, 10),
+                    bd=1, relief="solid", activeborderwidth=0)
+        prima = getattr(self.app, "scheda", None)
+        ordine = ["Meccanica", "Elettrica"]
+        if prima is not None and prima.get() == "Elettrica":
+            ordine.reverse()                                  # prima la scheda aperta
+        for i, gruppo in enumerate(ordine):
+            if i:
+                m.add_separator()
+            m.add_command(label=("⚙  " if gruppo == "Meccanica" else "⚡  ") + gruppo.upper(),
+                          state="disabled", font=(ft, 9, "bold"))
+            for voce in RG_ARGOMENTI[gruppo]:
+                m.add_command(label="   " + voce[0],
+                              command=lambda g=gruppo, v=voce: self._apri_riquadro(g, v))
+        self.menu = m
+        try:
+            m.tk_popup(tela.winfo_rootx() + x, tela.winfo_rooty() + y + 2)
+        finally:
+            m.grab_release()
+
+    def _chiudi_vignetta(self):
+        if self.vignetta is not None:
+            self.vignetta.destroy()
+            self.vignetta = None
+
+    # ---------------------------------------------------------- riquadro dorato
+    def _apri_riquadro(self, gruppo, voce):
+        self._chiudi_vignetta()
+        self._chiudi_riquadro()
+        titolo, fa, metti, cambia, formula = voce
+        ft, fs = self._font()
+        w, coda, m = px(390), px(16), px(16)
+        v = self._finestra()
+        self.riquadro = v
+        t = tk.Canvas(v, width=w, height=px(100), bg=self.sfondo, highlightthickness=0, bd=0)
+        t.pack()
+        larg = w - 2 * m
+        y = m
+        t.create_text(m, y, text=("⚙ " if gruppo == "Meccanica" else "⚡ ") + gruppo.upper(), anchor="nw",
+                      fill="#6a4606", font=(fs, 8, "bold"), tags="c")
+        y = t.bbox(t.find_all()[-1])[3] + px(4)
+        t.create_text(m, y, text=titolo, anchor="nw", width=larg, fill=RG_INCHIOSTRO,
+                      font=(ft, 13, "bold"), tags="c")
+        y = t.bbox(t.find_all()[-1])[3] + px(6)
+        for intestazione, testo in (("Cosa fa", fa), ("Cosa metterci", metti), ("Cosa cambia nel progetto", cambia)):
+            t.create_text(m, y, text=intestazione.upper(), anchor="nw", fill="#6a4606",
+                          font=(fs, 7, "bold"), tags="c")
+            y = t.bbox(t.find_all()[-1])[3] + px(1)
+            t.create_text(m, y, text=testo, anchor="nw", width=larg, fill=RG_INCHIOSTRO,
+                          font=(fs, 10), tags="c")
+            y = t.bbox(t.find_all()[-1])[3] + px(7)
+        if formula:
+            try:
+                img = _rg_formula(formula, 15)
+                if img.width > larg - px(16):              # formula lunga: la rimpicciolisce
+                    k = (larg - px(16)) / img.width
+                    img = img.resize((int(img.width * k), int(img.height * k)), Image.LANCZOS)
+                v._formula = ImageTk.PhotoImage(img)
+                hb = img.height + px(14)
+                t.create_rectangle(m, y, m + larg, y + hb, fill=RG_CREMA, outline=RG_BORDO, width=2, tags="c")
+                t.create_image(m + px(8), y + hb / 2, image=v._formula, anchor="w", tags="c")
+                y += hb + px(6)
+            except Exception:                               # senza formula, ma niente errori
+                pass
+        y += px(10)
+        h = int(y + px(4))
+        x, ys, sotto, cx = self._metti_vicino(v, w, h + coda, coda)
+        if sotto:
+            t.move("c", 0, coda)
+        v._img = ImageTk.PhotoImage(_rg_sfondo_dorato(w, h, coda, cx, sotto, self.sfondo))
+        fondo = t.create_image(0, 0, image=v._img, anchor="nw")
+        t.tag_lower(fondo)
+        y_esc = (coda if sotto else 0) + h - px(6)
+        esc = t.create_text(w - px(9), y_esc, text="ESC per uscire", anchor="se", fill="#5a3a0a",
+                            font=("Tahoma", 7))
+        t.tag_bind(esc, "<Button-1>", lambda _e: self._chiudi_riquadro())
+        t.configure(height=h + coda)
+        v.geometry(f"{w}x{h + coda}+{x}+{ys}")
+        self.felice_fino = self._ora() + 0.9
+
+    def _chiudi_riquadro(self):
+        if self.riquadro is not None:
+            self.riquadro.destroy()
+            self.riquadro = None
+
+    # ---------------------------------------------------------- animazione
+    @staticmethod
+    def _ora():
+        import time
+        return time.monotonic()
+
+    def _passo(self):
+        try:
+            self._aggiorna()
+            self.app.after(self.PASSO_MS, self._passo)
+        except tk.TclError:
+            return                                      # finestra chiusa
+
+    def _aggiorna(self):
+        app = self.app
+        if app.state() == "iconic":
+            self.win.withdraw()
+            return
+        if self.win.state() == "withdrawn":
+            self.win.deiconify()
+        ora = self._ora()
+        radice = (app.winfo_rootx(), app.winfo_rooty(), app.winfo_width(), app.winfo_height())
+        if radice != self._radice:                       # finestra principale spostata/ridimensionata
+            self._radice = radice
+            if self.modo == "fermo":
+                self._limita()
+                self.base_y = self.oy
+            self._posiziona()
+
+        P = dict(hx=RG_HX, hy=RG_HY, arco=2, testa=0, sguardo=(0, 0), occhi="open",
+                 braccia={-1: 18 + 3 * np.sin(ora * 1.6), 1: 18 + 3 * np.cos(ora * 1.4)},
+                 piedi={-1: (RG_HX - 5, RG_HY + 9), 1: (RG_HX + 5, RG_HY + 9)})
+        # sguardo verso il cursore
+        mx, my = app.winfo_pointerxy()
+        x_testa, y_testa, _ = self._testa_schermo()
+        y_testa += 8 * self.sc
+        dx, dy = mx - x_testa, my - y_testa
+        P["sguardo"] = (0 if abs(dx) < 10 else int(np.sign(dx)), 0 if abs(dy) < 14 else int(np.sign(dy)))
+        P["testa"] = P["sguardo"][0]
+
+        # gambe a pendolo quando è in aria
+        obiettivo = float(np.clip(-self.vx * 0.09, -0.9, 0.9)) if self.modo == "preso" else 0.0
+        self.oscilla_v += (obiettivo - self.oscilla) * 0.24 - self.oscilla_v * 0.24
+        self.oscilla += self.oscilla_v * 2
+        self.vx *= 0.7
+        if self.modo in ("preso", "scende"):
+            for s in (-1, 1):
+                P["piedi"][s] = (round(RG_HX + s * 3 + 10 * np.sin(self.oscilla)),
+                                 round(RG_HY + 1 + 10 * np.cos(self.oscilla)))
+            P["occhi"] = "wide"
+        if self.modo == "preso":
+            P["braccia"] = {-1: 120 + 35 * np.sin(ora * 12), 1: 120 + 35 * np.cos(ora * 10.5)}
+        elif self.modo == "scende":
+            self.vy += 1.2
+            self.oy = min(self.base_y, self.oy + self.vy)
+            P["braccia"] = {-1: 60, 1: 60}
+            self._posiziona()
+            if self.oy >= self.base_y:
+                self.modo, self.piega, self.piega_v = "atterra", 0.0, 1.1
+        elif self.modo == "atterra":                     # ammortizza con le gambe
+            self.piega_v += -0.32 * self.piega - 0.4 * self.piega_v
+            self.piega = min(4.0, max(0.0, self.piega + self.piega_v * 2))
+            c = int(round(self.piega))
+            P["hy"], P["arco"] = RG_HY + c, 2 + c * 0.9
+            P["braccia"] = {-1: 18 + self.piega * 14, 1: 18 + self.piega * 14}
+            P["occhi"] = "happy"
+            if self.piega < 0.05 and abs(self.piega_v) < 0.05:
+                self.modo = "fermo"
+        if self.modo == "fermo":
+            aperta = self.vignetta or self.riquadro
+            if aperta is not None:
+                try:
+                    lato = -1 if aperta.winfo_rootx() + aperta.winfo_width() / 2 < x_testa else 1
+                    P["braccia"][lato] = (140 + 18 * np.sin(ora * 8)) if self.vignetta else (125 + 6 * np.sin(ora * 3))
+                except tk.TclError:
+                    pass
+            if ora > self.prossimo_battito:
+                self.fine_battito = ora + 0.13
+                self.prossimo_battito = ora + 2.5 + np.random.rand() * 2.5
+            if ora < self.fine_battito:
+                P["occhi"] = "closed"
+            elif ora < self.felice_fino:
+                P["occhi"] = "happy"
+
+        posa = (P["hy"], round(P["arco"], 1), P["testa"], P["sguardo"], P["occhi"],
+                tuple(int(P["braccia"][s]) for s in (-1, 1)), tuple(P["piedi"][s] for s in (-1, 1)))
+        if posa == self._ultima_posa:
+            return
+        self._ultima_posa = posa
+        sprite = _rg_disegna(P)
+        self._alfa = np.array(sprite)[..., 3] > 0
+        grande = sprite.resize((self.W, self.H), Image.NEAREST)
+        fondo = Image.new("RGBA", grande.size, self.sfondo)
+        fondo.alpha_composite(grande)
+        self._img = ImageTk.PhotoImage(fondo.convert("RGB"))
+        self.tela.itemconfigure(self._id_img, image=self._img)
 
 
 def main():
