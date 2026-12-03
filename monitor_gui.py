@@ -187,6 +187,9 @@ def lega_tema(classe):
     return classe
 
 
+TESTO_K = 1.5        # fattore di tutti i caratteri (titoli, etichette, numeri, grafici)
+
+
 def imposta_tema(nome):
     """Cambia i colori globali dell'interfaccia (prima di costruire la finestra)."""
     global TEMA
@@ -201,6 +204,7 @@ def imposta_tema(nome):
         "axes.labelcolor": globals()["ORO"],
         "xtick.color": globals()["ARGENTO_SC"],
         "ytick.color": globals()["ARGENTO_SC"],
+        "font.size": 10 * TESTO_K,
     })
 
 
@@ -814,42 +818,63 @@ class TitoloCerchi(tk.Canvas):
             self.configure(width=img.width, height=img.height)
             return
 
+        # tasti da macchina da scrivere: più grandi (TESTO_K), disegnati a 3× e poi ridotti
+        ss = 3
+        D = int(round(diametro * TESTO_K * scala))
+        passo, spazio, interlinea = D + max(2, round(2 * scala)), int(D * 0.45), D + round(5 * scala)
+        Ds = D * ss
+        lettera = font_pil(FONT_SANS_GRASSETTO, int(Ds * 0.56)) or ImageFont.load_default()
+        segno = font_pil(FONT_SANS_GRASSETTO, int(Ds * 0.62)) or lettera
+        oro = np.array(matplotlib.colors.to_rgb(colore)) * 255
+
+        def tinta(f):
+            return tuple(int(v) for v in np.clip(oro * f, 0, 255))
+
         def largo(ch):
-            if "A" <= ch.upper() <= "Z":
+            if "A" <= ch.upper() <= "Z" or "0" <= ch <= "9":
                 return passo
             if ch == " ":
                 return spazio
-            b = sans.getbbox(ch)
-            return b[2] - b[0] + max(2, round(2 * scala))
+            b = segno.getbbox(ch)
+            return (b[2] - b[0]) // ss + max(2, round(2 * scala))
         L = max(sum(largo(ch) for ch in r) for r in righe)
-        H = len(righe) * interlinea - (interlinea - D)
-        img = Image.new("RGB", (max(L, 1), max(H, 1)), NERO)
+        H = len(righe) * interlinea - (interlinea - D) + max(1, round(scala))   # + ombra
+        img = Image.new("RGB", (max(L, 1) * ss, max(H, 1) * ss), NERO)
         dis = ImageDraw.Draw(img)
 
-        def centra(font, ch, cx, cy, colore_testo):
-            b = dis.textbbox((0, 0), ch, font=font)
-            dis.text((cx - (b[0] + b[2]) / 2, cy - (b[1] + b[3]) / 2), ch, font=font, fill=colore_testo)
+        def tasto(x, cy, ch):
+            """Tasto rotondo: ombra sotto, anello metallico dorato, cappello scuro
+            leggermente bombato e lettera chiara al centro."""
+            r = Ds / 2
+            cx = x + r
+            om = max(2, Ds // 14)
+            dis.ellipse([x + 1, cy - r + om, x + Ds - 1, cy + r + om], fill=(0, 0, 0))          # ombra
+            anello = max(3, Ds // 9)
+            dis.ellipse([x, cy - r, x + Ds - 1, cy + r - 1], fill=tinta(0.62))                  # anello
+            dis.ellipse([x + 2, cy - r + 1, x + Ds - 3, cy + r - 4], fill=tinta(1.0))           # luce in alto
+            dis.ellipse([x + anello * 0.55, cy - r + anello * 0.55, x + Ds - 1 - anello * 0.55,
+                         cy + r - 1 - anello * 0.55], fill=tinta(0.78))
+            ri = r - anello                                                                       # cappello
+            for k in range(6):                                                                    # bombatura
+                t = k / 5
+                c = tuple(int(v) for v in (np.array([14, 16, 20]) * (1 - t) + np.array([38, 40, 46]) * t))
+                rr = ri * (1 - 0.13 * t)
+                dy = -ri * 0.10 * t
+                dis.ellipse([cx - rr, cy + dy - rr, cx + rr, cy + dy + rr], fill=c)
+            b = dis.textbbox((0, 0), ch, font=lettera)
+            dis.text((cx - (b[0] + b[2]) / 2, cy - (b[1] + b[3]) / 2 + 1), ch, font=lettera,
+                     fill=(236, 228, 206))
 
         for i, riga in enumerate(righe):
-            x, cy = 0, i * interlinea + D / 2
+            x, cy = 0, (i * interlinea + D / 2) * ss
             for ch in riga:
-                if "A" <= ch.upper() <= "Z" and holo():
-                    # cerchio solo contorno e lettera chiara (come Ⓐ)
-                    cx = x + D / 2
-                    sp = max(1, round(D / 13))
-                    dis.ellipse([x, cy - D / 2, x + D - 1, cy + D / 2 - 1], outline=colore, width=sp)
-                    centra(sottile, ch.upper(), cx, cy, colore)
-                elif "A" <= ch.upper() <= "Z":
-                    cx = x + D / 2
-                    if simboli is not None:
-                        centra(simboli, chr(0x1F150 + ord(ch.upper()) - 65), cx, cy, colore)
-                    else:
-                        dis.ellipse([x, cy - D / 2, x + D - 1, cy + D / 2 - 1], fill=colore)
-                        centra(sans, ch.upper(), cx, cy, NERO)
+                if "A" <= ch.upper() <= "Z" or "0" <= ch <= "9":
+                    tasto(x * ss, cy, ch.upper())
                 elif ch != " ":
-                    b = dis.textbbox((0, 0), ch, font=sans)
-                    dis.text((x - b[0], cy - (b[1] + b[3]) / 2), ch, font=sans, fill=colore)
+                    b = dis.textbbox((0, 0), ch, font=segno)
+                    dis.text((x * ss - b[0], cy - (b[1] + b[3]) / 2), ch, font=segno, fill=tinta(1.0))
                 x += largo(ch)
+        img = img.resize((max(L, 1), max(H, 1)), Image.LANCZOS)
         self._immagine = ImageTk.PhotoImage(img)
         self.create_image(0, 0, image=self._immagine, anchor="nw")
         self.configure(width=img.width, height=img.height)
@@ -1201,14 +1226,14 @@ class CuboVista(tk.Canvas):
                                 tags=(nome, "p_" + nome))
             if vis > 0.35:
                 x, y = schermo(n)
-                self.create_text(x, y, text=nome, fill=ORO, font=(self.font[0], 7, "bold"),
+                self.create_text(x, y, text=nome, fill=ORO, font=(self.font[0], round(7 * TESTO_K), "bold"),
                                  tags=(nome, "t_" + nome))
             self.tag_bind(nome, "<Enter>", lambda _e, k=nome: self._evidenzia(k, True))
             self.tag_bind(nome, "<Leave>", lambda _e, k=nome: self._evidenzia(k, False))
             self.tag_bind(nome, "<Button-1>", lambda _e, k=nome: self.al_clic(*self.FACCE[k][1:]))
 
         # pulsante per tornare alla vista assonometrica
-        self.create_text(cx, self.lato + px(10), text="⌂ ISO", fill=ORO, font=(self.font[0], 8, "bold"), tags="iso")
+        self.create_text(cx, self.lato + px(10), text="⌂ ISO", fill=ORO, font=(self.font[0], round(8 * TESTO_K), "bold"), tags="iso")
         self.tag_bind("iso", "<Enter>", lambda _e: self.itemconfigure("iso", fill=ORO_CHIARO))
         self.tag_bind("iso", "<Leave>", lambda _e: self.itemconfigure("iso", fill=ORO))
         self.tag_bind("iso", "<Button-1>", lambda _e: self.al_clic(*self.VISTA_ISO))
@@ -1322,7 +1347,7 @@ class CellaValore(tk.Canvas):
 
     def __init__(self, genitore, variabile, font, larghezza=64, colore=None, grassetto=False):
         f = tkfont.Font(root=genitore, font=font)
-        larghezza = px(larghezza)
+        larghezza = px(larghezza * TESTO_K)       # i caratteri sono più grandi: anche la casella
         self.h = f.metrics("linespace") + px(10)
         super().__init__(genitore, width=larghezza, height=self.h, bg=NERO, highlightthickness=0, bd=0)
         self.var, self.font, self.w, self.colore = variabile, font, larghezza, colore
@@ -2232,7 +2257,7 @@ def disegna_driver(ax, X, Y, Z, d, numero, cam, stile=None, sezione=None):
     # numero del driver accanto alla flangia, per riconoscerlo nelle linguette
     p = cerchio_su_faccia(f, u, v, R_fl * 1.12, sp, X, Y, Z, n=8)[1]
     if not sezione or sezione[2] * (p[sezione[0]] - sezione[1]) >= 0:
-        ax.text(p[0], p[1], p[2], str(numero), color=ORO_CHIARO, fontsize=8, fontweight="bold",
+        ax.text(p[0], p[1], p[2], str(numero), color=ORO_CHIARO, fontsize=8 * TESTO_K, fontweight="bold",
                 zorder=30, ha="center", va="center",
                 bbox=dict(boxstyle="circle,pad=0.25", fc=NERO, ec=ORO, lw=1))
     return cerchio_su_faccia(f, u, v, R_fl, sp, X, Y, Z, n=48)
@@ -2401,7 +2426,7 @@ def disegna_cassa(ax, geo, nascosti=frozenset(), evidenziati=None, sezione=None,
     ax.set_xlim(*lim[0]); ax.set_ylim(*lim[1]); ax.set_zlim(*lim[2])
     ax.set_box_aspect([l1 - l0 for l0, l1 in lim], zoom=0.8)
     ax.set_xlabel("x", labelpad=-8); ax.set_ylabel("y", labelpad=-8); ax.set_zlabel("z", labelpad=-8)
-    ax.tick_params(labelsize=7, pad=-2, colors=ARGENTO_SC)
+    ax.tick_params(labelsize=7 * TESTO_K, pad=-2, colors=ARGENTO_SC)
     for asse in (ax.xaxis, ax.yaxis, ax.zaxis):
         asse.set_pane_color((0, 0, 0, 0))
         asse.pane.set_edgecolor(ORO_SCURO)
@@ -2614,7 +2639,7 @@ def disegna_spettro(ax, fc1, fc2, modi):
             ax.fill_between(fx, 0, H, color=colore, alpha=0.14, lw=0)
         ax.plot(fx, H, color=colore, lw=1.3, alpha=0.9)
     for x0, x1, nome in [(20, fc1, "WOOFER"), (fc1, fc2, "MEDIO"), (fc2, 20000, "TWEETER")]:
-        ax.text(np.sqrt(x0 * x1), 0.93, nome, ha="center", va="top", fontsize=8, color=ORO)
+        ax.text(np.sqrt(x0 * x1), 0.93, nome, ha="center", va="top", fontsize=8 * TESTO_K, color=ORO)
 
     # crossover: filo chiaro con alone dorato; 1' e 2' entrambi in alto
     for fc in (fc1, fc2):
@@ -2656,10 +2681,10 @@ def disegna_spettro(ax, fc1, fc2, modi):
     ax.xaxis.set_major_locator(FixedLocator(tacche))
     ax.xaxis.set_minor_locator(NullLocator())
     ax.xaxis.set_major_formatter(FuncFormatter(lambda f, _: f"{f/1000:g}k" if f >= 1000 else f"{f:g}"))
-    ax.tick_params(axis="x", labelsize=8, colors=ARGENTO, length=3)
+    ax.tick_params(axis="x", labelsize=8 * TESTO_K, colors=ARGENTO, length=3)
     for et in ax.get_xticklabels():
         et.set_fontfamily("sans-serif")
-    ax.set_xlabel("FREQUENZA [Hz]", fontsize=8, labelpad=20, color=ORO)
+    ax.set_xlabel("FREQUENZA [Hz]", fontsize=8 * TESTO_K, labelpad=20, color=ORO)
 
 
 # ----------------------------------------------------------------------------
@@ -3776,16 +3801,17 @@ class App(tk.Tk):
         fm = primo_font_disponibile(self, FONT_TESTO)
         if holo():                    # tutto senza grazie, come nel mockup
             ft = fm = primo_font_disponibile(self, FONT_SANS)
-        self.f_etichetta = (fm, 11, "bold")
-        self.f_mono_p = (fm, 9, "bold")
-        self.f_titolo = (ft, 12, "bold")
-        self.f_numero = (fn, 11, "bold")
-        self.f_risultato = (fn, 12, "bold")
-        self.f_pulsante = (ft, 10, "bold")
-        self.f_piccolo = (ft, 9, "bold")
+        K = TESTO_K                   # tutti i caratteri ingranditi (richiesta: +50 %)
+        self.f_etichetta = (fm, round(11 * K), "bold")
+        self.f_mono_p = (fm, round(9 * K), "bold")
+        self.f_titolo = (ft, round(12 * K), "bold")
+        self.f_numero = (fn, round(11 * K), "bold")
+        self.f_risultato = (fn, round(12 * K), "bold")
+        self.f_pulsante = (ft, round(10 * K), "bold")
+        self.f_piccolo = (ft, round(9 * K), "bold")
         if holo():                    # tratto più leggero
-            self.f_etichetta, self.f_mono_p = (fm, 11), (fm, 9)
-            self.f_numero, self.f_pulsante, self.f_piccolo = (fn, 11), (ft, 10), (ft, 9)
+            self.f_etichetta, self.f_mono_p = (fm, round(11 * K)), (fm, round(9 * K))
+            self.f_numero, self.f_pulsante, self.f_piccolo = (fn, round(11 * K)), (ft, round(10 * K)), (ft, round(9 * K))
 
         self.v = {k: tk.StringVar(value=f"{val:g}") for k, val in DEFAULT.items()}
         self.materiale = tk.StringVar(value="PETG")
@@ -4116,13 +4142,13 @@ class App(tk.Tk):
         ax.set_ylim(60, 100)
         ax.set_xticks([20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000])
         ax.set_xticklabels(["20", "50", "100", "200", "500", "1k", "2k", "5k", "10k", "20k"])
-        ax.tick_params(colors=ARGENTO_SC, labelsize=8)
+        ax.tick_params(colors=ARGENTO_SC, labelsize=8 * TESTO_K)
         ax.grid(True, which="major", color=ORO_SCURO, lw=0.6)
         ax.grid(True, which="minor", axis="x", color=ORO_SCURO, lw=0.3, alpha=0.6)
-        ax.set_ylabel("dB", color=ORO, fontsize=9)
-        ax.set_xlabel("Hz", color=ORO, fontsize=9, loc="right")   # al centro ci sono le spunte
+        ax.set_ylabel("dB", color=ORO, fontsize=9 * TESTO_K)
+        ax.set_xlabel("Hz", color=ORO, fontsize=9 * TESTO_K, loc="right")   # al centro ci sono le spunte
         ax.text(0.5, 0.5, "carica i file FRD dei driver", transform=ax.transAxes, ha="center", va="center",
-                color=ARGENTO_SC, fontsize=10)
+                color=ARGENTO_SC, fontsize=10 * TESTO_K)
         self.fig_el.subplots_adjust(left=0.07, right=0.98, top=0.95, bottom=0.18)
 
     def _sezione_driver_el(self, genitore, n, nome):
@@ -4133,7 +4159,7 @@ class App(tk.Tk):
         testa = self._frame(sez)
         testa.grid(row=0, column=0, sticky="w")
         # triangolino nero: apre/chiude la tendina con le tre curve del driver
-        freccia = tk.Label(testa, text="▼", bg=NERO, fg=ORO_CHIARO, font=(self.f_etichetta[0], 12),
+        freccia = tk.Label(testa, text="▼", bg=NERO, fg=ORO_CHIARO, font=(self.f_etichetta[0], round(12 * TESTO_K)),
                            cursor="hand2")
         freccia.pack(side="left", padx=(0, 6))
         tk.Label(testa, text=f"DRIVER {n} · {nome.upper()}", bg=NERO, fg=ORO_CHIARO,
@@ -4403,10 +4429,10 @@ class App(tk.Tk):
                 tracciate.append(somma)
             if tracciate:
                 ax.set_ylim(*self._limiti_db(tracciate))
-                leg = ax.legend(loc="lower center", fontsize=8, frameon=False, ncol=4)
+                leg = ax.legend(loc="lower center", fontsize=8 * TESTO_K, frameon=False, ncol=4)
                 errore = avviso.startswith("crossover non calcolato")
                 ax.text(0.01, 0.98, (avviso + " — curve SENZA filtro") if errore else avviso,
-                        transform=ax.transAxes, ha="left", va="top", fontsize=10 if errore else 8,
+                        transform=ax.transAxes, ha="left", va="top", fontsize=10 * TESTO_K if errore else 8,
                         fontweight="bold" if errore else "normal",
                         color="#ff8a65" if errore else ORO if col_crossover else ARGENTO_SC,
                         bbox=dict(boxstyle="round,pad=0.35", fc=NERO, ec="#ff8a65", lw=1) if errore else None)
@@ -4415,7 +4441,7 @@ class App(tk.Tk):
             else:
                 ax.text(0.5, 0.5, "spunta Totale o Singoli per vedere le curve" if finali else
                         "inserisci i T/S o carica i file FRD dei driver", transform=ax.transAxes,
-                        ha="center", va="center", color=ARGENTO_SC, fontsize=10)
+                        ha="center", va="center", color=ARGENTO_SC, fontsize=10 * TESTO_K)
             self.canvas_el.draw_idle()
 
     def _disegna_tendina(self, nome):
@@ -4433,7 +4459,7 @@ class App(tk.Tk):
             ax.set_xlim(20, 20000)
             ax.set_xticks([20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000])
             ax.set_xticklabels(["20", "50", "100", "200", "500", "1k", "2k", "5k", "10k", "20k"])
-            ax.tick_params(colors=ARGENTO_SC, labelsize=7)
+            ax.tick_params(colors=ARGENTO_SC, labelsize=7 * TESTO_K)
             ax.grid(True, which="major", color=ORO_SCURO, lw=0.5)
             stili = [("datasheet", "Datasheet", "#c9c2ae", "-", 1.2),
                      ("enclosure", "Enclosure (T/S)", "#ff8a65", "--", 1.4),
@@ -4446,7 +4472,7 @@ class App(tk.Tk):
             ax.set_ylim(60, 100)
             if presenti:
                 ax.set_ylim(*self._limiti_db(presenti))
-                leg = ax.legend(loc="lower right", fontsize=7, frameon=False)
+                leg = ax.legend(loc="lower right", fontsize=7 * TESTO_K, frameon=False)
                 for t in leg.get_texts():
                     t.set_color(ORO)
             info = curve.get("_info", {})
@@ -4459,9 +4485,9 @@ class App(tk.Tk):
             if "datasheet" not in curve:
                 righe.append("carica il file FRD per datasheet e diffraction")
             righe += curve.get("_note", [])
-            ax.text(0.01, 0.97, "\n".join(righe), transform=ax.transAxes, ha="left", va="top", fontsize=7,
+            ax.text(0.01, 0.97, "\n".join(righe), transform=ax.transAxes, ha="left", va="top", fontsize=7 * TESTO_K,
                     color=ORO)
-            ax.set_ylabel("dB", color=ORO, fontsize=8)
+            ax.set_ylabel("dB", color=ORO, fontsize=8 * TESTO_K)
             td["fig"].subplots_adjust(left=0.08, right=0.99, top=0.95, bottom=0.2)
             td["canvas"].draw_idle()
 
@@ -5704,7 +5730,7 @@ class App(tk.Tk):
             self._esci_seleziona(ridisegna=False)
         self._sezione_era_attiva = True
         self.modo_sezione.set("attivo")
-        self.scelta_piano.place(x=px(102), y=px(48))
+        self.scelta_piano.place(**self._pos_piani)
         self.canvas3d.get_tk_widget().configure(cursor="crosshair")
         self._suggerimento_sezione()
         self._ridisegna_3d()
@@ -5735,7 +5761,7 @@ class App(tk.Tk):
         else:
             riga = f"Piano {piano}: passa sulla cassa per scegliere dove tagliare"
         self.suggerimento.configure(text=f"{riga}\nClic = seziona   ◆   ESC = esci dalla sezione")
-        self.suggerimento.place(x=px(12), y=px(124))
+        self.suggerimento.place(**self._pos_sugg)
 
     def _punto_sotto(self, x, y):
         """Punto 3D della superficie visibile (pannelli o faccia di taglio) sotto il cursore."""
@@ -5897,14 +5923,14 @@ class App(tk.Tk):
             ax.set_axis_off()
             ax.set_facecolor(NERO)
             ax.text2D(0.5, 0.5, "Solido unico: la cassa si esporta intera,\nsenza guide",
-                      transform=ax.transAxes, ha="center", va="center", color=ORO, fontsize=11)
+                      transform=ax.transAxes, ha="center", va="center", color=ORO, fontsize=11 * TESTO_K)
             return
         if not self.pannello_stampa:
             ax.clear()
             ax.set_axis_off()
             ax.set_facecolor(NERO)
             ax.text2D(0.5, 0.5, "Premi SELEZIONA e clicca un pannello\nper vederlo con le sue guide",
-                      transform=ax.transAxes, ha="center", va="center", color=ORO, fontsize=11)
+                      transform=ax.transAxes, ha="center", va="center", color=ORO, fontsize=11 * TESTO_K)
             return
         p, _err = self.leggi_parametri()
         problema = problemi_guide(p) if "guida_h" in p else "parametri delle guide non validi"
@@ -5913,7 +5939,7 @@ class App(tk.Tk):
             ax.set_axis_off()
             ax.set_facecolor(NERO)
             ax.text2D(0.5, 0.5, "Guide: " + problema + "\ncorreggi il box GUIDE",
-                      transform=ax.transAxes, ha="center", va="center", color="#e8803a", fontsize=11)
+                      transform=ax.transAxes, ha="center", va="center", color="#e8803a", fontsize=11 * TESTO_K)
             return
         pezzi = pezzi_stampa(geo["dim"], geo["t"], p.get("guida_d", 6), p.get("guida_w", 5),
                              p.get("guida_h", 2), p.get("gioco", 0.2))
@@ -5924,9 +5950,9 @@ class App(tk.Tk):
                       getattr(self, "_lim_pezzo", None))
         tipo = "femmina (scanalatura)" if self.pannello_stampa in ("sopra", "sotto") else "maschio (guida)"
         ax.text2D(0.02, 0.98, f"{NOMI_FACCE[self.pannello_stampa]} · {tipo}", transform=ax.transAxes,
-                  ha="left", va="top", color=ORO_CHIARO, fontsize=10)
+                  ha="left", va="top", color=ORO_CHIARO, fontsize=10 * TESTO_K)
         ax.text2D(0.02, 0.01, "trascina = ruota · rotella = zoom · doppio clic = reset",
-                  transform=ax.transAxes, ha="left", va="bottom", color=ARGENTO_SC, fontsize=7.5)
+                  transform=ax.transAxes, ha="left", va="bottom", color=ARGENTO_SC, fontsize=7.5 * TESTO_K)
 
     def _ridisegna_pezzo(self):
         self._attesa_pezzo = None
@@ -6002,7 +6028,7 @@ class App(tk.Tk):
             return
         riga = f"Sotto il cursore: {self._sotto_cursore[1]}" if self._sotto_cursore else "Passa sopra un pannello"
         self.suggerimento.configure(text=f"{riga}\nClic = mostra la sezione del pannello   ◆   ESC = chiudi")
-        self.suggerimento.place(x=px(12), y=px(124))
+        self.suggerimento.place(**self._pos_sugg)
 
     def _scegli_pannello(self, faccia):
         if self.modo_stampa.get():                  # STAMPA 3D: il pannello va a destra, in 3D
@@ -6261,9 +6287,9 @@ class App(tk.Tk):
         ax.set_xlim(*self._vista_pannello[0])
         ax.set_ylim(*self._vista_pannello[1])
         nomi = "xyz"
-        ax.set_xlabel(f"{nomi[assi[0]]} [mm]", color=ORO, fontsize=8, labelpad=1)
-        ax.set_ylabel(f"{nomi[assi[1]]} [mm]", color=ORO, fontsize=8, labelpad=1)
-        ax.tick_params(colors=ARGENTO_SC, labelsize=7)
+        ax.set_xlabel(f"{nomi[assi[0]]} [mm]", color=ORO, fontsize=8 * TESTO_K, labelpad=1)
+        ax.set_ylabel(f"{nomi[assi[1]]} [mm]", color=ORO, fontsize=8 * TESTO_K, labelpad=1)
+        ax.tick_params(colors=ARGENTO_SC, labelsize=7 * TESTO_K)
         for lato in ax.spines.values():
             lato.set_color(ORO_SCURO)
         self.titolo_pannello.configure(
@@ -6372,7 +6398,7 @@ class App(tk.Tk):
         riga = f"Sotto il cursore: {self._sotto_cursore[1]}" if self._sotto_cursore else "Passa sopra una parte"
         self.suggerimento.configure(
             text=f"{riga}\nClic = seleziona ({len(self.selezionati)})   ◆   INVIO = nascondi   ◆   ESC = annulla")
-        self.suggerimento.place(x=px(12), y=px(124))
+        self.suggerimento.place(**self._pos_sugg)
 
     def _corpo_sotto(self, x, y, solo_pannelli=False):
         """Corpo visibile più vicino all'osservatore nel punto (x, y) dello schermo."""
@@ -6524,7 +6550,7 @@ class App(tk.Tk):
         self.cubo = CuboVista(interno, self.f_titolo, self._imposta_vista)
         self.cubo.place(relx=1.0, x=px(-10), y=px(10), anchor="ne")
         # sfera dei colori sotto ⌂ ISO, larga quanto la scritta
-        larghezza_iso = tkfont.Font(root=self, font=(self.f_titolo[0], 8, "bold")).measure("⌂ ISO")
+        larghezza_iso = tkfont.Font(root=self, font=(self.f_titolo[0], round(8 * TESTO_K), "bold")).measure("⌂ ISO")
         # icona piccola: clic = si apre la sfera grande (3,2×) per scegliere con calma;
         # clic altrove = si richiude. Tasto destro sull'icona = colore del tema.
         base = max(18, larghezza_iso)
@@ -6546,13 +6572,21 @@ class App(tk.Tk):
 
         # pulsanti in alto a sinistra, posizionati uno per uno (un contenitore
         # disegnerebbe un rettangolo nero sopra la cassa)
-        Pulsante(interno, "MOSTRA", self.f_piccolo, 86, comando=self._mostra_tutto).place(x=px(10), y=px(10))
-        Pulsante(interno, "NASCONDI", self.f_piccolo, 86, variabile=self.modo_nascondi,
-                 valore="attivo", comando=self._attiva_nascondi).place(x=px(102), y=px(10))
-        Pulsante(interno, "SEZIONE", self.f_piccolo, 86, variabile=self.modo_sezione,
-                 valore="attivo", comando=self._attiva_sezione).place(x=px(10), y=px(48))
-        Pulsante(interno, "SELEZIONA", self.f_piccolo, 86, variabile=self.modo_seleziona,
-                 valore="attivo", comando=self._attiva_seleziona).place(x=px(10), y=px(86))
+        # posizioni ricavate dalle misure vere dei pulsanti (crescono col testo)
+        p_mo = Pulsante(interno, "MOSTRA", self.f_piccolo, 86, comando=self._mostra_tutto)
+        p_na = Pulsante(interno, "NASCONDI", self.f_piccolo, 86, variabile=self.modo_nascondi,
+                        valore="attivo", comando=self._attiva_nascondi)
+        p_se = Pulsante(interno, "SEZIONE", self.f_piccolo, 86, variabile=self.modo_sezione,
+                        valore="attivo", comando=self._attiva_sezione)
+        p_sl = Pulsante(interno, "SELEZIONA", self.f_piccolo, 86, variabile=self.modo_seleziona,
+                        valore="attivo", comando=self._attiva_seleziona)
+        passo_y = p_mo.winfo_reqheight() + px(6)
+        p_mo.place(x=px(10), y=px(10))
+        p_na.place(x=px(10) + p_mo.winfo_reqwidth() + px(6), y=px(10))
+        p_se.place(x=px(10), y=px(10) + passo_y)
+        p_sl.place(x=px(10), y=px(10) + 2 * passo_y)
+        self._pos_piani = dict(x=px(10) + p_se.winfo_reqwidth() + px(6), y=px(10) + passo_y)
+        self._pos_sugg = dict(x=px(12), y=px(10) + 3 * passo_y + px(4))
         self._crea_finestra_pannello(interno)
         self.scelta_piano = self._frame(interno)            # XY / YZ / ZX, visibile solo in sezione
         for i, nome in enumerate(("XY", "YZ", "ZX")):
@@ -6575,17 +6609,18 @@ class App(tk.Tk):
         self.p_bordi = Pulsante(interno, "Bordi", self.f_pulsante, 112, variabile=self.bordi_txt,
                                 valore="si", comando=lambda: self.bordi_cassa.set(
                                     "" if self.bordi_cassa.get() == "si" else "si"))
-        self.p_bordi.place(x=px(130), rely=1.0, y=px(-10), anchor="sw")
+        x_bordi = px(10) + self.scritta_colore.winfo_reqwidth() + px(8)
+        self.p_bordi.place(x=x_bordi, rely=1.0, y=px(-10), anchor="sw")
         # DRIVER REALI: gli STL caricati nella scheda Elettrica al posto dei dischi; solo visione
         self.p_reali = Pulsante(interno, "Driver reali", self.f_pulsante, 112, variabile=self.driver_reali_txt,
                                 valore="si", comando=self._attiva_driver_reali)
-        self.p_reali.place(x=px(250), rely=1.0, y=px(-10), anchor="sw")
+        self.p_reali.place(x=x_bordi + self.p_bordi.winfo_reqwidth() + px(8), rely=1.0, y=px(-10), anchor="sw")
         # STAMPA 3D: riquadro dorato in basso a destra; a sinistra la cassa piccola,
         # a destra il pannello scelto con SELEZIONA, con le guide d'incollaggio
         self.riquadro_stampa = Cornice(interno, raggio=10, margine=4, adatta=True)
         self.riquadro_stampa.place(relx=1.0, rely=1.0, x=px(-8), y=px(-8), anchor="se")
         self.testo_stampa = tk.Label(self.riquadro_stampa.interno, text="STAMPA 3D", bg=NERO, fg=ORO,
-                                     font=(self.f_titolo[0], 12, "bold"), cursor="hand2", padx=10, pady=2)
+                                     font=(self.f_titolo[0], round(12 * TESTO_K), "bold"), cursor="hand2", padx=10, pady=2)
         self.testo_stampa.pack()
         for w in (self.testo_stampa, self.riquadro_stampa):
             w.bind("<Button-1>", lambda _e: self._attiva_stampa())
@@ -7170,10 +7205,7 @@ class App(tk.Tk):
         self._entry(riga, "porta_d", 3).pack(side="left")
         self._etichetta(riga, "/", font=self.f_mono_p).pack(side="left", padx=3)
         self._entry(riga, "porta_l", 3).pack(side="left")
-        self._etichetta(riga, "mm   (Ø 0 = cassa chiusa)", font=self.f_mono_p, fg=ARGENTO_SC).pack(
-            side="left", padx=(4, 0))
-        self._etichetta(f, "woofer · Vb ob. = volume per il Qtc obiettivo", font=self.f_mono_p,
-                        fg=ARGENTO_SC).grid(row=6, column=0, columnspan=6, sticky="w", pady=(4, 0))
+        self._etichetta(riga, "mm", font=self.f_mono_p).pack(side="left", padx=(4, 0))
 
     def _colonna_destra(self, f):
         f.columnconfigure(0, weight=1)
@@ -7273,7 +7305,7 @@ class App(tk.Tk):
         for r, gruppo in enumerate(colori, start=2):
             tk.Label(ris, text="◆", bg=NERO, fg=colori[gruppo]).grid(row=r, column=0, sticky="w")
             self._etichetta(ris, gruppo).grid(row=r, column=1, sticky="w", padx=(6, 10))
-            celle = [CellaValore(ris, self.risultati[gruppo], (self.f_numero[0], 11, "bold"), 62, grassetto=True)]
+            celle = [CellaValore(ris, self.risultati[gruppo], (self.f_numero[0], round(11 * TESTO_K), "bold"), 62, grassetto=True)]
             for i in range(0 if gruppo == "Porta reflex" else 4):      # la porta ha un solo accordo
                 celle.append(CellaValore(ris, self.risultati_n[gruppo][i], self.f_numero, 62))
             for i, c in enumerate(celle):
@@ -7287,7 +7319,7 @@ class App(tk.Tk):
         self.scorri_modi.trace_add("write", lambda *_: self._mostra_modi())
         r += 1
         self._etichetta(ris, "Volume interno").grid(row=r, column=1, sticky="w", padx=(6, 10), pady=(6, 0))
-        CellaValore(ris, self.volume, (self.f_numero[0], 11, "bold"), 62, grassetto=True).grid(
+        CellaValore(ris, self.volume, (self.f_numero[0], round(11 * TESTO_K), "bold"), 62, grassetto=True).grid(
             row=r, column=2, padx=2, pady=(6, 0))
         self._etichetta(ris, "L").grid(row=r, column=3, sticky="w", padx=(6, 0), pady=(6, 0))
 
@@ -7312,7 +7344,7 @@ class App(tk.Tk):
                 k = k0 + i
                 testo = str(lista[k]) if k < len(lista) and k < n else ("—" if k == 0 else "")
                 cella.grassetto = k == 0                     # in grassetto solo il 1° modo
-                cella.font = (self.f_numero[0], 11, "bold") if k == 0 else self.f_numero
+                cella.font = (self.f_numero[0], round(11 * TESTO_K), "bold") if k == 0 else self.f_numero
                 cella.var.set(testo)
 
     # ---------------------------------------------------------- aggiornamento
